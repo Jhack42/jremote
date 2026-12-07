@@ -1,0 +1,8 @@
+export { authService } from './auth.service'
+export { backendCapabilities } from './backend-capabilities'
+export { connectionsService } from './connections.service'
+export { deviceAccessService } from './device-access.service'
+export { devicesService } from './devices.service'
+export { favoritesService } from './favorites.service'
+export { settingsService } from './settings.service'
+export { transfersService } from './transfers.service'

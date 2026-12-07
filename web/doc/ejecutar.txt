@@ -1,0 +1,16 @@
+# Desde jremote/web. El script dev escucha por defecto en 0.0.0.0:3000.
+pnpm dev
+
+# Alternativa explícita; acepta también el argumento --port.
+pnpm run dev --port 3000
+
+# Abrir desde otra PC conectada a la misma LAN:
+# http://<IP-LAN-de-este-equipo>:3000
+# Consultar la IP LAN del equipo servidor con:
+hostname -I
+# Si la IP cambia, actualiza allowedDevOrigins en next.config.ts y reinicia Next.
+
+# En .env.local, configurar la API con la IP del equipo que ejecuta Quarkus:
+# NEXT_PUBLIC_API_URL=http://<IP-LAN-del-equipo-Quarkus>:9011
+# Quarkus debe permitir el origen http://<IP-LAN-de-este-equipo>:3000
+# en AUTH_CORS_ORIGINS y AUTH_FRONTEND_ORIGIN.
