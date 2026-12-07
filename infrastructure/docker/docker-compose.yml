@@ -1,0 +1,84 @@
+name: jremote
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB in infrastructure/.env}
+      POSTGRES_USER: ${DATABASE_USERNAME:?Set DATABASE_USERNAME in infrastructure/.env}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in infrastructure/.env}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - app
+    restart: unless-stopped
+
+  backend:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/Dockerfile.backend
+    environment:
+      QUARKUS_PROFILE: prod
+      QUARKUS_HTTP_PROXY_PROXY_ADDRESS_FORWARDING: "true"
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in infrastructure/.env}
+      DATABASE_USERNAME: ${DATABASE_USERNAME:?Set DATABASE_USERNAME in infrastructure/.env}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in infrastructure/.env}
+      MAIL_FROM: ${MAIL_FROM:?Set MAIL_FROM in infrastructure/.env}
+      MAIL_HOST: ${MAIL_HOST:?Set MAIL_HOST in infrastructure/.env}
+      MAIL_PORT: ${MAIL_PORT:?Set MAIL_PORT in infrastructure/.env}
+      MAIL_USERNAME: ${MAIL_USERNAME:?Set MAIL_USERNAME in infrastructure/.env}
+      MAIL_PASSWORD: ${MAIL_PASSWORD:?Set MAIL_PASSWORD in infrastructure/.env}
+      AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:?Set AUTH_JWT_SECRET in infrastructure/.env}
+      AUTH_COOKIE_SECURE: ${AUTH_COOKIE_SECURE:-false}
+      AUTH_CORS_ORIGINS: ${AUTH_CORS_ORIGINS:-http://localhost:8080}
+      AUTH_FRONTEND_ORIGIN: ${AUTH_FRONTEND_ORIGIN:-http://localhost:8080}
+      AUTH_DEV_EXPOSE_TOKENS: ${AUTH_DEV_EXPOSE_TOKENS:-false}
+    expose:
+      - "9011"
+    networks:
+      - app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: infrastructure/docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?Set NEXT_PUBLIC_API_URL in infrastructure/.env}
+    expose:
+      - "3000"
+    networks:
+      - app
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:stable-alpine
+    depends_on:
+      - backend
+      - web
+    ports:
+      - "${NGINX_BIND_ADDRESS:-127.0.0.1}:${NGINX_HTTP_PORT:-8080}:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./nginx/conf.d/jremote.conf:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      - app
+    restart: unless-stopped
+
+networks:
+  app:
+    driver: bridge
+    name: jremote_app
+
+volumes:
+  postgres_data:
+    name: jremote_postgres_data

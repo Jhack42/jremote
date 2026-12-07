@@ -1,0 +1,13 @@
+Desarrollo	./gradlew quarkusDev
+Desarrollo (script)	bash ./run-with-env.sh
+Compilar JVM	./gradlew build
+Compilar sin tests	./gradlew build -x test
+Ejecutar producción JVM	java -jar build/quarkus-app/quarkus-run.jar
+Compilar Native	./gradlew build -Dquarkus.native.enabled=true
+Compilar Native con Docker	./gradlew build -Dquarkus.native.enabled=true -Dquarkus.native.container-build=true
+Limpiar compilaciones	./gradlew clean
+
+El archivo de log se escribe en `logs/quarkus.log`, relativo a la carpeta
+del proyecto. Ejecuta los comandos desde `quarkus-java-native` o usa el
+script para que Quarkus arranque desde esa carpeta. Puedes seguir el log con
+`tail -f logs/quarkus.log`.

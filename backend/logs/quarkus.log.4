@@ -1,0 +1,36 @@
+2026-12-06 15:51:27 [pool-2-thread-1] INFO  org.testcontainers.images.PullPolicy - Image pull policy will be performed by: DefaultPullPolicy()
+2026-12-06 15:51:27 [pool-2-thread-1] INFO  org.testcontainers.utility.ImageNameSubstitutor - Image name substitution will be performed by: DefaultImageNameSubstitutor (composite of 'ConfigurationFileImageNameSubstitutor' and 'PrefixingImageNameSubstitutor')
+2026-12-06 15:51:27 [pool-2-thread-1] INFO  org.testcontainers.DockerClientFactory - Testcontainers version: 2.0.5
+2026-12-06 15:51:27 [pool-2-thread-1] INFO  org.testcontainers.dockerclient.DockerClientProviderStrategy - Loaded org.testcontainers.dockerclient.UnixSocketClientProviderStrategy from ~/.testcontainers.properties, will try it first
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.dockerclient.DockerClientProviderStrategy - Found Docker environment with local Unix socket (unix:///var/run/docker.sock)
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.DockerClientFactory - Docker host IP address is localhost
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.DockerClientFactory - Connected to docker: 
+  Server Version: 29.3.0
+  API Version: 1.54
+  Operating System: Ubuntu 26.04.1 LTS
+  Total Memory: 31236 MB
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  tc.testcontainers/ryuk:0.14.0 - Creating container for image: testcontainers/ryuk:0.14.0
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.utility.RegistryAuthLocator - Failure when attempting to lookup auth config. Please ignore if you don't have images in an authenticated registry. Details: (dockerImageName: testcontainers/ryuk:0.14.0, configFile: /home/jhack/.docker/config.json, configEnv: DOCKER_AUTH_CONFIG). Falling back to docker-java default behaviour. Exception message: Status 404: No config supplied. Checked in order: /home/jhack/.docker/config.json (file not found), DOCKER_AUTH_CONFIG (not set)
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  tc.testcontainers/ryuk:0.14.0 - Container testcontainers/ryuk:0.14.0 is starting: 850bbb94513ce72bb7bba31c6ab7b5a52bb82d2ee4adbb3293a406249e5cff56
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  tc.testcontainers/ryuk:0.14.0 - Container testcontainers/ryuk:0.14.0 started in PT0.362802021S
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.utility.RyukResourceReaper - Ryuk started - will monitor and terminate Testcontainers containers on JVM exit
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.DockerClientFactory - Checking the system...
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  org.testcontainers.DockerClientFactory - ✔︎ Docker server version should be at least 1.6.0
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  tc.postgres:16-alpine - Creating container for image: postgres:16-alpine
+2026-12-06 15:51:28 [pool-2-thread-1] INFO  tc.postgres:16-alpine - Container postgres:16-alpine is starting: 3f465ad9fa8a08f0c3d9e18402539a23e2556827e9ceb472195ee8c12d5c9637
+2026-12-06 15:51:29 [pool-2-thread-1] INFO  tc.postgres:16-alpine - Container postgres:16-alpine started in PT1.212720433S
+2026-12-06 15:51:29 [pool-2-thread-1] INFO  tc.postgres:16-alpine - Container is started (JDBC URL: jdbc:postgresql://localhost:32771/jremote_test?loggerLevel=OFF)
+2026-12-06 15:51:30 [Test worker] INFO  org.hibernate.orm.jpa - HHH008540: Processing PersistenceUnitInfo [name: <default>]
+2026-12-06 15:51:30 [Test worker] INFO  org.hibernate.orm.info - HHH000001: Hibernate ORM core version 8.0.0.CR2
+2026-12-06 15:51:30 [Test worker] INFO  org.hibernate.orm.info - HHH10001005: Database info:
+	Database JDBC URL [undefined/unknown]
+	Database driver: undefined/unknown
+	Database dialect: PostgreSQLDialect
+	Database version: 16.0
+	Default catalog/schema: unknown/unknown
+	Autocommit mode: undefined/unknown
+	Isolation level: <unknown>
+	JDBC fetch size: undefined/unknown
+	Pool: undefined/unknown
+	Minimum pool size: undefined/unknown
+	Maximum pool size: undefined/unknown

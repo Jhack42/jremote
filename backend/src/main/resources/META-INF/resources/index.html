@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Quarkus — Estado de conexiones</title>
+  <style>
+    :root {
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #172033;
+      background: #f3f6fb;
+      font-synthesis: none;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; }
+    header {
+      padding: 34px 22px 76px;
+      color: white;
+      background: linear-gradient(125deg, #172554, #4338ca 58%, #0284c7);
+    }
+    .wrap { width: min(1050px, 100% - 36px); margin: 0 auto; }
+    .topline { display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+    h1 { margin: 0; font-size: clamp(1.7rem, 4vw, 2.4rem); letter-spacing: -.04em; }
+    header p { margin: 10px 0 0; color: #dbeafe; }
+    button {
+      border: 1px solid #ffffff70; border-radius: 10px; padding: 10px 15px;
+      color: white; background: #ffffff16; font: inherit; cursor: pointer;
+    }
+    button:hover { background: #ffffff2b; }
+    main { margin-top: -46px; padding-bottom: 48px; }
+    .summary, .panel, .card {
+      border: 1px solid #e3e8f2; border-radius: 16px; background: white;
+      box-shadow: 0 12px 35px #0f172a0b;
+    }
+    .summary { display: flex; justify-content: space-between; align-items: center; gap: 20px; padding: 22px 24px; }
+    .summary h2 { margin: 0 0 5px; font-size: 1.15rem; }
+    .summary p, .muted { margin: 0; color: #64748b; font-size: .92rem; }
+    .badge { display: inline-flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 99px; font-weight: 700; white-space: nowrap; }
+    .badge::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: currentColor; }
+    .ok { color: #047857; background: #d1fae5; }
+    .partial { color: #a16207; background: #fef3c7; }
+    .bad { color: #b91c1c; background: #fee2e2; }
+    .unknown { color: #475569; background: #e2e8f0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(245px, 1fr)); gap: 14px; margin-top: 18px; }
+    .card { padding: 18px; box-shadow: none; }
+    .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+    .card h3 { margin: 0; font-size: 1rem; }
+    .state { font-size: .76rem; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+    .state.connected { color: #059669; }
+    .state.configured { color: #0369a1; }
+    .state.error { color: #dc2626; }
+    .state.unconfigured { color: #b7791f; }
+    .card p { min-height: 42px; margin: 13px 0 0; color: #64748b; font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }
+    .latency { display: block; margin-top: 11px; color: #94a3b8; font-size: .78rem; }
+    .panel { margin-top: 18px; padding: 20px 22px; box-shadow: none; }
+    .panel h2 { margin: 0 0 16px; font-size: 1.05rem; }
+    .stats { display: flex; gap: 36px; flex-wrap: wrap; }
+    .stat strong { display: block; font-size: 1.55rem; }
+    .stat span { color: #64748b; font-size: .86rem; }
+    footer { padding: 0 0 28px; color: #64748b; text-align: center; font-size: .84rem; }
+    #error { margin-top: 15px; color: #b91c1c; }
+    @media (max-width: 600px) {
+      header { padding-top: 26px; }
+      .topline, .summary { align-items: flex-start; flex-direction: column; }
+      .summary { gap: 14px; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap topline">
+      <div>
+        <h1>Quarkus — Estado de conexiones</h1>
+        <p>Diagnóstico local de base de datos y servicios configurados</p>
+      </div>
+      <button id="refresh" type="button">Actualizar ahora</button>
+    </div>
+  </header>
+  <main class="wrap">
+    <section class="summary" aria-live="polite">
+      <div>
+        <h2 id="summary-title">Comprobando conexiones…</h2>
+        <p id="updated">La página se actualiza automáticamente cada 15 segundos.</p>
+      </div>
+      <span id="overall" class="badge unknown">Consultando</span>
+    </section>
+    <section id="checks" class="grid" aria-label="Estado de servicios"></section>
+    <section class="panel">
+      <h2>Estadísticas de PostgreSQL</h2>
+      <div class="stats">
+        <div class="stat"><strong id="users">—</strong><span>Usuarios</span></div>
+        <div class="stat"><strong id="roles">—</strong><span>Roles</span></div>
+        <div class="stat"><strong id="sessions">—</strong><span>Sesiones activas</span></div>
+      </div>
+      <p id="error" role="status"></p>
+    </section>
+  </main>
+  <footer class="wrap">Quarkus Dev · API de diagnóstico: <code>/api/health/connections</code></footer>
+  <script>
+    const labels = {
+      connected: "Conectado",
+      configured: "Configurado",
+      error: "Error",
+      unconfigured: "Sin configurar"
+    };
+
+    async function refreshConnections() {
+      const button = document.getElementById("refresh");
+      button.disabled = true;
+      document.getElementById("error").textContent = "";
+      try {
+        const response = await fetch("/api/health/connections", { headers: { Accept: "application/json" } });
+        if (!response.ok) throw new Error(`El diagnóstico respondió HTTP ${response.status}`);
+        const data = await response.json();
+        const list = document.getElementById("checks");
+        list.replaceChildren();
+        for (const item of data.checks) {
+          const card = document.createElement("article");
+          card.className = "card";
+          const heading = document.createElement("div");
+          heading.className = "card-head";
+          const title = document.createElement("h3");
+          title.textContent = item.name;
+          const status = document.createElement("span");
+          status.className = `state ${item.status}`;
+          status.textContent = labels[item.status] || item.status;
+          heading.append(title, status);
+          const message = document.createElement("p");
+          message.textContent = item.message;
+          const latency = document.createElement("small");
+          latency.className = "latency";
+          latency.textContent = `${item.latencyMs} ms`;
+          card.append(heading, message, latency);
+          list.append(card);
+        }
+
+        const overall = document.getElementById("overall");
+        overall.className = `badge ${data.status === "connected" ? "ok" : data.status === "partial" ? "partial" : "bad"}`;
+        overall.textContent = data.status === "connected" ? "Servicios OK" :
+          data.status === "partial" ? "Conexión parcial" : "Revisar servicios";
+        document.getElementById("summary-title").textContent =
+          `${data.connectedCount} conexión(es) respondieron; ${data.errorCount} con error`;
+        document.getElementById("updated").textContent =
+          `Última comprobación: ${new Date(data.checkedAt).toLocaleString()}. Actualización automática cada 15 segundos.`;
+        document.getElementById("users").textContent = data.statistics.users ?? "—";
+        document.getElementById("roles").textContent = data.statistics.roles ?? "—";
+        document.getElementById("sessions").textContent = data.statistics.authSessions ?? "—";
+        document.getElementById("error").textContent = data.statistics.error || "";
+      } catch (error) {
+        document.getElementById("summary-title").textContent = "No se pudo consultar el diagnóstico";
+        document.getElementById("overall").className = "badge bad";
+        document.getElementById("overall").textContent = "API sin respuesta";
+        document.getElementById("error").textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    document.getElementById("refresh").addEventListener("click", refreshConnections);
+    refreshConnections();
+    window.setInterval(refreshConnections, 15000);
+  </script>
+</body>
+</html>

@@ -1,0 +1,30 @@
+Proyecto 2: Java + Native
+
+quarkus create app org.benchmark:quarkus-java-native \
+  --extensions=rest-jackson \
+  --gradle
+
+  jhack@jhack-NUC11TNKi5:~/Documentos/Proyecto/video$ quarkus create app org.benchmark:quarkus-java-native \
+  --extensions=rest-jackson \
+  --gradle
+WARNING: Unknown module: org.graalvm.nativeimage.builder specified to --add-exports
+-----------
+selected extensions:
+- io.quarkus:quarkus-rest-jackson
+
+
+applying codestarts...
+📚 java
+🔨 gradle
+📦 quarkus
+📝 config-properties
+🔧 tooling-dockerfiles
+🔧 tooling-gradle-wrapper
+🚀 rest-codestart
+
+-----------
+[SUCCESS] ✅  quarkus project has been successfully generated in:
+--> /home/jhack/Documentos/Proyecto/video/quarkus-java-native
+-----------
+Navigate into this directory and get started: quarkus dev
+jhack@jhack-NUC11TNKi5:~/Documentos/Proyecto/video$

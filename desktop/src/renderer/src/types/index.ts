@@ -1,0 +1,72 @@
+export type OperatingSystem = 'Windows' | 'macOS' | 'Linux' | 'Unknown'
+export type DeviceStatus = 'online' | 'offline' | 'busy'
+export type AgentStatus = 'connected' | 'disconnected' | 'not-installed' | 'unknown'
+export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'failed'
+export type TransferStatus = 'waiting' | 'transferring' | 'completed' | 'cancelled' | 'failed'
+
+export interface Device {
+  id: string
+  name: string
+  operatingSystem: OperatingSystem
+  status: DeviceStatus
+  lastSeen: string
+  favorite: boolean
+  demo?: boolean
+}
+
+export interface Connection {
+  id: string
+  deviceId: string
+  deviceName: string
+  startedAt: string
+  duration: string
+  status: ConnectionStatus
+  type: 'Directa' | 'Relay' | 'Demo'
+}
+
+export interface RemoteSession {
+  id: string
+  device: Device
+  status: ConnectionStatus
+  startedAt: string
+  demo: boolean
+}
+
+export interface Transfer {
+  id: string
+  name: string
+  direction: 'sent' | 'received'
+  size: string
+  progress: number
+  speed: string
+  status: TransferStatus
+}
+
+export interface User {
+  name: string
+  email: string
+  avatar: string
+}
+
+export interface LocalDeviceInfo {
+  name: string
+  id: string | null
+  operatingSystem: OperatingSystem
+  agentStatus: AgentStatus
+  localAddress: string | null
+  agentVersion: string | null
+  appVersion: string
+}
+
+export interface UpdateCheckResult {
+  updateAvailable: boolean
+  version?: string
+}
+
+export type PageId = 'home' | 'devices' | 'recent' | 'favorites' | 'transfers' | 'settings'
+
+export interface RemoteAdapter {
+  listDevices(): Promise<Device[]>
+  findDevice(id: string): Promise<Device | null>
+  createSession(device: Device, password?: string): Promise<RemoteSession>
+}

@@ -1,0 +1,41 @@
+jremote/
+│
+├── web/                       # Next.js
+│
+├── desktop/                   # Electron
+│
+├── backend/                   # Quarkus Java Native
+│
+├── agent/                     # Agente Rust
+│
+├── infrastructure/
+│   │
+│   ├── docker/
+│   │   ├── docker-compose.yml
+│   │   ├── Dockerfile.backend
+│   │   ├── Dockerfile.web
+│   │   └── .env.example
+│   │
+│   ├── nginx/
+│   │   ├── nginx.conf
+│   │   └── conf.d/
+│   │
+│   ├── postgres/
+│   │   └── init/
+│   │
+│   ├── coturn/
+│   │   └── turnserver.conf
+│   │
+│   ├── monitoring/
+│   │   ├── prometheus/
+│   │   └── grafana/
+│   │
+│   ├── scripts/
+│   │   ├── install.sh
+│   │   ├── update.sh
+│   │   ├── backup.sh
+│   │   └── restore.sh
+│   │
+│   └── README.md
+│
+└── README.md

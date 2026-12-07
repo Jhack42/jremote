@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=JRemote Agent
+Comment=Agente de acceso remoto de JRemote
+Exec=/usr/bin/jremote-agent run
+Terminal=false
+NoDisplay=true
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

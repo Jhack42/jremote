@@ -1,0 +1,14 @@
+**/.env
+**/.env.*
+**/secrets/
+**/certs/
+**/backups/
+**/node_modules/
+**/.next/
+**/.gradle/
+**/build/
+**/target/
+**/coverage/
+**/logs/
+**/.git/
+*.log
