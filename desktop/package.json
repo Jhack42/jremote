@@ -17,7 +17,7 @@
     "postinstall": "install-electron && electron-builder install-app-deps",
     "build:agent": "node scripts/build-agent.mjs",
     "build:unpack": "pnpm run build:agent && pnpm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
+    "build:win": "node scripts/build-agent.mjs --windows && pnpm run build && electron-builder --win nsis",
     "build:mac": "electron-vite build && electron-builder --mac",
     "build:linux": "pnpm run build:agent && pnpm run build && electron-builder --linux deb"
   },

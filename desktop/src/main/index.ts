@@ -435,7 +435,9 @@ app.whenReady().then(() => {
   agentManager = new AgentProcessManager({
     executablePath: join(
       app.isPackaged ? process.resourcesPath : app.getAppPath(),
-      app.isPackaged ? 'bin/jremote-agent' : 'resources/bin/jremote-agent'
+      app.isPackaged
+        ? `bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
+        : `resources/bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
     ),
     userDataPath: app.getPath('userData'),
     onEvent: (event: AgentEvent) => {

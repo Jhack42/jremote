@@ -17,6 +17,23 @@ pnpm lint
 pnpm build
 ```
 
+## Instaladores
+
+En Linux, desde `desktop/`, genera el paquete Debian con:
+
+```bash
+pnpm run build:linux
+```
+
+En Windows, abre PowerShell en `desktop/` y ejecuta:
+
+```powershell
+pnpm install
+pnpm run build:win
+```
+
+El comando compila el agente Rust en Release para el target MSVC de la arquitectura actual, lo incluye como `resources/bin/jremote-agent.exe` fuera de `app.asar` y genera el instalador NSIS en `desktop/dist/`. Requiere Rust/Cargo para el target `*-pc-windows-msvc` y Visual Studio Build Tools con la carga de trabajo de C++ para escritorio. El artefacto de Windows debe compilarse en Windows; el script aborta al inicio si se ejecuta en Linux, en vez de empaquetar por error el agente ELF de Linux dentro de la aplicación Windows. No hace falta Wine en la compilación nativa.
+
 ## Conexión remota
 
 Desktop funciona como cliente independiente de `jremote/web`: usa su propia configuración `VITE_API_URL`, cliente HTTP, autenticación, servicios de dispositivos/sesiones y transporte WebRTC. Ambos clientes consumen las mismas APIs, sesiones, señalización y base de datos del backend; Desktop no importa código de `web`.

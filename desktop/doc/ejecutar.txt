@@ -1,0 +1,7 @@
+pnpm run dev
+
+Para generar el instalador de Windows desde PowerShell, en esta carpeta:
+
+pnpm run build:win
+
+El comando compila el agente Rust para Windows y genera el instalador NSIS en dist/. Debe ejecutarse en Windows; no lo ejecutes en Linux porque empaquetaría un binario incompatible.

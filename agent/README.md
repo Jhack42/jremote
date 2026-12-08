@@ -293,6 +293,8 @@ cargo build --release
 .\target\release\jremote-agent.exe run
 ```
 
+Para construir el instalador de Desktop con el agente integrado, instala Rust para `x86_64-pc-windows-msvc`, Visual Studio Build Tools con C++ para escritorio y pnpm. Desde `desktop/`, ejecuta `pnpm run build:win`; el agente se compila automáticamente en Release.
+
 Para desarrollo local puede usarse `http://localhost:9011`. Ejecuta el agente bajo la misma cuenta Windows que realizó `enroll`, ya que la credencial queda en el almacén seguro de esa cuenta.
 
 ## Operación

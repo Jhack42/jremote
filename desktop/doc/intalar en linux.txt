@@ -1,0 +1,11 @@
+sudo apt install ./JRemote_1.0.0_amd64.deb
+
+
+jremote
+
+
+
+desintalar
+sudo apt remove jremote
+sudo apt purge jremote
+sudo apt autoremove

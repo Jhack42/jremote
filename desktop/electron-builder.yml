@@ -13,8 +13,10 @@ files:
 asarUnpack:
   - resources/**
 extraResources:
-  - from: resources/bin/jremote-agent
-    to: bin/jremote-agent
+  - from: resources/bin
+    to: bin
+    filter:
+      - jremote-agent*
 win:
   executableName: jremote
 nsis:
