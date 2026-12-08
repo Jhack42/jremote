@@ -36,15 +36,27 @@ El comando compila el agente Rust en Release para el target MSVC de la arquitect
 
 ## Releases y actualizaciones
 
-`package.json` es la fuente de la versión de JRemote. La configuración de electron-builder prepara la publicación en `Jhack42/jremote`, sin credenciales de GitHub ni workflow. Para que el actualizador pueda consultar Releases sin incluir secretos, el repositorio debe ser público. Los comandos locales usan `--publish never`: generan los artefactos y metadatos localmente, pero no publican nada. La futura Release deberá usar una etiqueta que coincida con la versión de `package.json` (por ejemplo, `v1.0.0`) y reunir los archivos generados en Windows y Linux.
+`package.json` es la fuente de la versión de JRemote. El workflow [`../.github/workflows/release.yml`](../.github/workflows/release.yml) se activa al publicar una etiqueta `v*`, comprueba que coincida exactamente con la versión de `package.json`, compila en runners nativos de Windows y Linux y crea una única GitHub Release solo si ambos builds pasan. Usa `GITHUB_TOKEN` con permiso de escritura limitado al trabajo de publicación; no requiere tokens personales. Para que el actualizador pueda consultar Releases sin incluir secretos, el repositorio debe ser público. Los comandos locales usan `--publish never`: generan los artefactos y metadatos localmente, pero no publican nada.
+
+Para la primera publicación de la versión actual (`1.0.0`), primero confirma que los cambios del workflow estén en `main`. Desde la raíz del repositorio, verifica la versión y publica la etiqueta:
+
+```bash
+git switch main
+git pull --ff-only origin main
+node -p "require('./desktop/package.json').version"
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+El primer comando debe mostrar `1.0.0`. La etiqueta inicia el workflow; no ejecutes esos comandos hasta que quieras publicar. La Release se crea una sola vez, después de que Windows y Linux hayan generado y validado sus manifiestos y artefactos.
 
 En Windows, el instalador NSIS y `electron-updater` admiten buscar, descargar y aplicar actualizaciones desde una GitHub Release. En Linux, las actualizaciones integradas solo están habilitadas al ejecutar el formato AppImage. El paquete DEB no se actualiza mediante `electron-updater`: descarga la versión nueva e instálala manualmente con el gestor de paquetes. No se configura un repositorio APT.
 
-Desde Linux, `pnpm run build:linux` compila el agente Rust y genera AppImage, DEB y `latest-linux.yml` en `dist/`. Desde Windows, `pnpm run build:win` genera NSIS y `latest.yml`. Ejecuta cada build en un sistema nativo de la misma arquitectura que el instalador: el agente Rust se compila localmente y no se configura compilación cruzada. No existe un comando `build:all` porque una sola máquina no puede generar correctamente ambos agentes con estos scripts.
+Desde Linux, `pnpm run build:linux` compila el agente Rust y genera AppImage, DEB y `latest-linux.yml` en `dist/`. Desde Windows, `pnpm run build:win` genera NSIS y `latest.yml`. El workflow compila cada plataforma en su runner nativo; localmente, ejecuta cada build en un sistema nativo de la misma arquitectura que el instalador, ya que el agente Rust no se compila de forma cruzada. No existe un comando `build:all` porque una sola máquina no puede generar correctamente ambos agentes con estos scripts.
 
 En **Configuración > Actualizaciones**, la aplicación empaquetada comprueba actualizaciones al iniciar y permite buscar manualmente, descargar con progreso, posponer y reiniciar para instalar. En desarrollo no se hacen consultas. El agente hijo se detiene durante el cierre previo a la instalación. La instalación no se inicia automáticamente al cerrar la aplicación y la pantalla de sesión remota sustituye la configuración mientras una sesión está activa.
 
-La aplicación todavía no firma el instalador de Windows. Sin una Release publicada en el repositorio configurado no habrá actualizaciones disponibles; esta preparación no crea GitHub Actions ni publica artefactos.
+La aplicación todavía no firma el instalador de Windows. Sin una Release publicada en el repositorio configurado no habrá actualizaciones disponibles.
 
 ## Conexión remota
 
