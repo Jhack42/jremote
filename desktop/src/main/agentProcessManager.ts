@@ -8,13 +8,13 @@ const PROTOCOL_VERSION = 1
 const MAX_PROTOCOL_LINE_LENGTH = 1024 * 1024
 const MAX_RESTART_ATTEMPTS = 3
 
-type AgentCommand = 'status' | 'version' | 'device-info'
+type AgentCommand = 'status' | 'version' | 'device-info' | 'shutdown'
 
 interface AgentResponse {
   id: string
   ok: boolean
   result?: unknown
-  error?: { message: string }
+  error?: { message: string; code?: string; activeSessionCount?: number }
 }
 
 interface PendingRequest {
@@ -30,6 +30,15 @@ export interface AgentProcessSnapshot {
   deviceInfo: AgentSystemInfo | null
   diagnostic: string | null
   error: string | null
+}
+
+export class ActiveAgentSessionsError extends Error {
+  constructor(readonly activeSessionCount: number) {
+    super(
+      `Hay ${activeSessionCount} sesiones remotas activas. Confirma su cierre antes de actualizar.`
+    )
+    this.name = 'ActiveAgentSessionsError'
+  }
 }
 
 interface AgentProcessManagerOptions {
@@ -154,6 +163,63 @@ export class AgentProcessManager {
     })
   }
 
+  async stopForUpdate(allowActiveSessions: boolean): Promise<number> {
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+    const child = this.child
+    if (!child || child.exitCode !== null) {
+      this.status = 'stopped'
+      this.publish({ type: 'status', status: this.status })
+      return 0
+    }
+
+    this.stopping = true
+    this.status = 'stopping'
+    this.publish({ type: 'status', status: this.status })
+    let shutdownAcknowledged = false
+    try {
+      const response = await this.request(child, 'shutdown', { allowActiveSessions })
+      const result = asRecord(response.result)
+      if (result?.status !== 'stopping' || !isNonNegativeSafeInteger(result.activeSessionCount)) {
+        throw new Error('El agente respondió con un resultado de cierre no válido.')
+      }
+      shutdownAcknowledged = true
+      await new Promise<void>((resolve, reject) => {
+        let timeout: NodeJS.Timeout | null = null
+        const onExit = (): void => {
+          if (timeout) clearTimeout(timeout)
+          resolve()
+        }
+        timeout = setTimeout(() => {
+          child.removeListener('exit', onExit)
+          reject(new Error('JRemote Agent no terminó después del cierre controlado.'))
+        }, 10_000)
+        child.once('exit', onExit)
+        if (child.exitCode !== null) onExit()
+      })
+      return result.activeSessionCount
+    } catch (cause) {
+      if (cause instanceof ActiveAgentSessionsError && !allowActiveSessions) {
+        this.stopping = false
+        if (this.child === child) {
+          this.status = 'running'
+          this.publish({ type: 'status', status: this.status })
+        }
+        return cause.activeSessionCount
+      }
+      if (!shutdownAcknowledged) {
+        this.stopping = false
+        if (this.child === child) {
+          this.status = 'running'
+          this.publish({ type: 'status', status: this.status })
+        }
+      }
+      throw cause
+    }
+  }
+
   private async verifyExecutable(): Promise<void> {
     try {
       const binary = await stat(this.executablePath)
@@ -214,7 +280,8 @@ export class AgentProcessManager {
 
   private request(
     child: ChildProcessWithoutNullStreams,
-    command: AgentCommand
+    command: AgentCommand,
+    options?: { allowActiveSessions: boolean }
   ): Promise<AgentResponse> {
     const id = `desktop-${++this.requestSequence}`
     return new Promise<AgentResponse>((resolve, reject) => {
@@ -223,14 +290,29 @@ export class AgentProcessManager {
         reject(new Error(`El agente no respondió al comando ${command}.`))
       }, 5000)
       this.pendingRequests.set(id, { resolve, reject, timeout })
-      child.stdin.write(`${JSON.stringify({ type: 'request', id, command })}\n`, (cause) => {
-        if (!cause) return
-        clearTimeout(timeout)
-        this.pendingRequests.delete(id)
-        reject(new Error(`No se pudo enviar ${command} al agente: ${cause.message}`, { cause }))
-      })
+      child.stdin.write(
+        `${JSON.stringify({
+          type: 'request',
+          id,
+          command,
+          ...(options ? { allowActiveSessions: options.allowActiveSessions } : {})
+        })}\n`,
+        (cause) => {
+          if (!cause) return
+          clearTimeout(timeout)
+          this.pendingRequests.delete(id)
+          reject(new Error(`No se pudo enviar ${command} al agente: ${cause.message}`, { cause }))
+        }
+      )
     }).then((response) => {
       if (!response.ok) {
+        if (
+          response.error?.code === 'ACTIVE_SESSIONS' &&
+          isNonNegativeSafeInteger(response.error.activeSessionCount) &&
+          response.error.activeSessionCount > 0
+        ) {
+          throw new ActiveAgentSessionsError(response.error.activeSessionCount)
+        }
         throw new Error(response.error?.message ?? `El agente rechazó ${command}.`)
       }
       return response
@@ -276,7 +358,11 @@ export class AgentProcessManager {
           id: record.id,
           ok: false,
           error: {
-            message: typeof error?.message === 'string' ? error.message : 'Error del agente.'
+            message: typeof error?.message === 'string' ? error.message : 'Error del agente.',
+            ...(typeof error?.code === 'string' ? { code: error.code } : {}),
+            ...(isNonNegativeSafeInteger(error?.activeSessionCount)
+              ? { activeSessionCount: error.activeSessionCount }
+              : {})
           }
         })
       }
@@ -403,6 +489,10 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && typeof value === 'number' && value >= 0
 }
 
 function isAgentSystemInfo(value: unknown): value is AgentSystemInfo {

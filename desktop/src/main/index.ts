@@ -16,10 +16,10 @@ import { pathToFileURL } from 'node:url'
 import { hostname } from 'os'
 import { promisify } from 'node:util'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
-import { autoUpdater } from 'electron-updater'
+import { autoUpdater, type UpdateInfo } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
 import { AgentProcessManager } from './agentProcessManager'
-import type { AgentEvent, UpdateState, User } from '../renderer/src/types'
+import type { AgentEvent, UpdateInstallResult, UpdateState, User } from '../renderer/src/types'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -35,6 +35,8 @@ let agentManager: AgentProcessManager | null = null
 let isQuitting = false
 let updateCheckPromise: Promise<void> | null = null
 let updateDownloadPromise: Promise<void> | null = null
+let lastUpdateCheckAt: number | null = null
+const UPDATE_CHECK_COOLDOWN_MS = 60_000
 let updateState: UpdateState = {
   sequence: 0,
   status: 'idle',
@@ -42,6 +44,9 @@ let updateState: UpdateState = {
   platform: process.platform,
   architecture: process.arch,
   availableVersion: null,
+  releaseNotes: null,
+  downloadSize: null,
+  lastCheckedAt: null,
   percent: null,
   bytesPerSecond: null,
   transferred: null,
@@ -150,6 +155,28 @@ function publishUpdateState(
   }
 }
 
+function updateReleaseNotes(info: UpdateInfo): string | null {
+  if (typeof info.releaseNotes === 'string') return info.releaseNotes.trim() || null
+  if (!Array.isArray(info.releaseNotes)) return null
+  const notes = info.releaseNotes
+    .map(({ version, note }) =>
+      typeof note === 'string' && note.trim()
+        ? `${version ? `v${version}\n` : ''}${note.trim()}`
+        : null
+    )
+    .filter((note): note is string => note !== null)
+  return notes.length > 0 ? notes.join('\n\n') : null
+}
+
+function updateDownloadSize(info: UpdateInfo): number | null {
+  const extension = process.platform === 'win32' ? '.exe' : '.appimage'
+  const file = info.files.find(({ url }) =>
+    url.split(/[?#]/, 1)[0].toLowerCase().endsWith(extension)
+  )
+  const size = file?.size
+  return typeof size === 'number' && Number.isSafeInteger(size) && size > 0 ? size : null
+}
+
 function configureAutoUpdater(): void {
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
@@ -158,6 +185,8 @@ function configureAutoUpdater(): void {
     publishUpdateState({
       status: 'checking',
       availableVersion: null,
+      releaseNotes: null,
+      downloadSize: null,
       percent: null,
       bytesPerSecond: null,
       transferred: null,
@@ -167,8 +196,11 @@ function configureAutoUpdater(): void {
   })
   autoUpdater.on('update-available', (info) => {
     publishUpdateState({
-      status: 'available',
+      status: 'update-available',
       availableVersion: info.version,
+      releaseNotes: updateReleaseNotes(info),
+      downloadSize: updateDownloadSize(info),
+      lastCheckedAt: new Date().toISOString(),
       percent: null,
       bytesPerSecond: null,
       transferred: null,
@@ -178,8 +210,11 @@ function configureAutoUpdater(): void {
   })
   autoUpdater.on('update-not-available', () => {
     publishUpdateState({
-      status: 'not-available',
+      status: 'up-to-date',
       availableVersion: null,
+      releaseNotes: null,
+      downloadSize: null,
+      lastCheckedAt: new Date().toISOString(),
       percent: null,
       bytesPerSecond: null,
       transferred: null,
@@ -201,6 +236,8 @@ function configureAutoUpdater(): void {
     publishUpdateState({
       status: 'downloaded',
       availableVersion: info.version,
+      releaseNotes: updateReleaseNotes(info),
+      downloadSize: updateDownloadSize(info),
       percent: 100,
       bytesPerSecond: 0,
       transferred: updateState.total,
@@ -229,6 +266,10 @@ async function checkForUpdates(): Promise<UpdateState> {
     await updateCheckPromise
     return updateState
   }
+  const now = Date.now()
+  if (lastUpdateCheckAt !== null && now - lastUpdateCheckAt < UPDATE_CHECK_COOLDOWN_MS) {
+    return updateState
+  }
   if (
     updateDownloadPromise ||
     updateState.status === 'downloading' ||
@@ -239,6 +280,7 @@ async function checkForUpdates(): Promise<UpdateState> {
   }
 
   const check = (async (): Promise<void> => {
+    lastUpdateCheckAt = now
     publishUpdateState({
       status: 'checking',
       availableVersion: null,
@@ -251,14 +293,21 @@ async function checkForUpdates(): Promise<UpdateState> {
     try {
       const result = await autoUpdater.checkForUpdates()
       publishUpdateState({
-        status: result?.isUpdateAvailable ? 'available' : 'not-available',
+        status: result?.isUpdateAvailable ? 'update-available' : 'up-to-date',
         availableVersion: result?.isUpdateAvailable ? result.updateInfo.version : null,
+        releaseNotes: result?.isUpdateAvailable ? updateReleaseNotes(result.updateInfo) : null,
+        downloadSize: result?.isUpdateAvailable ? updateDownloadSize(result.updateInfo) : null,
+        lastCheckedAt: new Date().toISOString(),
         message: null
       })
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
       console.error('[JRemote Desktop] No se pudieron buscar actualizaciones.', cause)
-      publishUpdateState({ status: 'error', message })
+      publishUpdateState({
+        status: 'error',
+        message,
+        lastCheckedAt: new Date().toISOString()
+      })
     }
   })()
   updateCheckPromise = check
@@ -548,7 +597,10 @@ function registerIpcHandlers(): void {
       await updateDownloadPromise
       return
     }
-    if (updateState.status !== 'available') {
+    if (
+      updateState.status !== 'update-available' &&
+      !(updateState.status === 'error' && updateState.availableVersion)
+    ) {
       throw new Error('No hay una actualización disponible para descargar.')
     }
 
@@ -586,40 +638,73 @@ function registerIpcHandlers(): void {
     }
   })
 
-  ipcMain.handle('jremote:update-install', async (event) => {
-    validateIpcSender(event)
-    const unsupportedReason = updateUnsupportedReason()
-    if (unsupportedReason) {
-      throw new Error(unsupportedReason)
-    }
-    if (updateState.status !== 'downloaded') {
-      throw new Error('La actualización todavía no está lista para instalarse.')
-    }
-    publishUpdateState({
-      status: 'installing',
-      message: 'Cerrando el agente antes de aplicar la actualización.'
-    })
-    try {
-      await agentManager?.stop()
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause)
+  ipcMain.handle(
+    'jremote:update-install',
+    async (event, allowActiveSessions: unknown): Promise<UpdateInstallResult> => {
+      validateIpcSender(event)
+      if (typeof allowActiveSessions !== 'boolean') {
+        throw new Error('La confirmación de sesiones activas no es válida.')
+      }
+      const unsupportedReason = updateUnsupportedReason()
+      if (unsupportedReason) {
+        throw new Error(unsupportedReason)
+      }
+      if (updateState.status !== 'downloaded') {
+        throw new Error('La actualización todavía no está lista para instalarse.')
+      }
       publishUpdateState({
-        status: 'downloaded',
-        message: `No se puede instalar hasta detener el agente: ${message}`
+        status: 'installing',
+        message: 'Cerrando el agente antes de aplicar la actualización.'
       })
-      throw new Error(`No se pudo detener JRemote Agent antes de actualizar: ${message}`, { cause })
-    }
+      let activeSessionCount: number
+      try {
+        activeSessionCount = (await agentManager?.stopForUpdate(allowActiveSessions)) ?? 0
+        if (activeSessionCount > 0 && !allowActiveSessions) {
+          publishUpdateState({
+            status: 'downloaded',
+            message: `Hay ${activeSessionCount} sesiones entrantes activas. Confirma su cierre para instalar.`
+          })
+          return { status: 'confirmation-required', activeSessionCount, source: 'agent' }
+        }
+      } catch (cause) {
+        let message = cause instanceof Error ? cause.message : String(cause)
+        if (agentManager?.snapshot().status === 'stopped') {
+          try {
+            await agentManager.start()
+          } catch (restartCause) {
+            const restartMessage =
+              restartCause instanceof Error ? restartCause.message : String(restartCause)
+            message += ` No se pudo reiniciar el agente: ${restartMessage}`
+          }
+        }
+        publishUpdateState({
+          status: 'downloaded',
+          message: `No se puede instalar hasta detener el agente: ${message}`
+        })
+        throw new Error(`No se pudo detener JRemote Agent antes de actualizar: ${message}`, {
+          cause
+        })
+      }
 
-    isQuitting = true
-    try {
-      autoUpdater.quitAndInstall()
-    } catch (cause) {
-      isQuitting = false
-      const message = cause instanceof Error ? cause.message : String(cause)
-      publishUpdateState({ status: 'downloaded', message })
-      throw new Error(`No se pudo iniciar la instalación: ${message}`, { cause })
+      isQuitting = true
+      try {
+        autoUpdater.quitAndInstall()
+        return { status: 'installing', activeSessionCount, source: 'agent' }
+      } catch (cause) {
+        isQuitting = false
+        let message = cause instanceof Error ? cause.message : String(cause)
+        try {
+          await agentManager?.start()
+        } catch (restartCause) {
+          const restartMessage =
+            restartCause instanceof Error ? restartCause.message : String(restartCause)
+          message += ` No se pudo reiniciar el agente: ${restartMessage}`
+        }
+        publishUpdateState({ status: 'downloaded', message })
+        throw new Error(`No se pudo iniciar la instalación: ${message}`, { cause })
+      }
     }
-  })
+  )
 }
 
 function createWindow(initialUrl?: string): void {

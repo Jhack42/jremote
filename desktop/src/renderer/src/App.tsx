@@ -6,6 +6,8 @@ import type {
   LocalDeviceInfo,
   PageId,
   RemoteSession,
+  UpdateInstallResult,
+  UpdateState,
   User
 } from './types'
 import { AppShell } from './components/AppShell'
@@ -15,6 +17,7 @@ import { Icon } from './components/Icon'
 import { connectionService } from './services'
 import { SignInPage } from './pages/SignInPage'
 import { SystemService } from './services/systemService'
+import { UpdateService } from './services/updateService'
 import { HomePage } from './pages/HomePage'
 import { DevicesPage } from './pages/DevicesPage'
 import { LibraryPage } from './pages/LibraryPage'
@@ -29,6 +32,7 @@ import {
   type DeviceRegistrationRequest
 } from './services/backendApi'
 import { BackendOfflineBanner } from './components/BackendOfflineBanner'
+import { UpdateNotification } from './components/UpdateNotification'
 
 type Theme = 'dark' | 'light' | 'system'
 interface Toast {
@@ -67,11 +71,14 @@ function App(): React.JSX.Element {
   const [confirmDisconnect, setConfirmDisconnect] = useState(true)
   const [recent, setRecent] = useState<Connection[]>([])
   const [toast, setToast] = useState<Toast | null>(null)
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
+  const [updateNotificationOpen, setUpdateNotificationOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const accountRef = useRef<User | null>(null)
   const authRevisionRef = useRef(0)
   const authInitializationRef = useRef<Promise<void> | null>(null)
   const deviceRegistrationRequestRef = useRef(false)
+  const dismissedUpdateVersionRef = useRef<string | null>(null)
 
   const notify = useCallback((message: string, type: Toast['type'] = 'info'): void => {
     setToast({ message, type })
@@ -89,6 +96,55 @@ function App(): React.JSX.Element {
     document.documentElement.dataset.theme = theme
     window.localStorage.setItem('jremote-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    let active = true
+    const updates = new UpdateService()
+    const applyState = (next: UpdateState): void => {
+      if (!active) return
+      setUpdateState((current) => (current && current.sequence > next.sequence ? current : next))
+    }
+
+    let unsubscribe = (): void => {}
+    try {
+      unsubscribe = updates.onState(applyState)
+      void updates
+        .getState()
+        .then(applyState)
+        .catch((error: unknown) => {
+          if (active) {
+            notify(
+              error instanceof Error ? error.message : 'No se pudo consultar el actualizador.',
+              'error'
+            )
+          }
+        })
+    } catch (error) {
+      window.setTimeout(() => {
+        if (active) {
+          notify(
+            error instanceof Error ? error.message : 'El actualizador no está disponible.',
+            'error'
+          )
+        }
+      }, 0)
+    }
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [notify])
+
+  useEffect(() => {
+    const version = updateState?.availableVersion
+    if (
+      updateState?.status === 'update-available' &&
+      version &&
+      dismissedUpdateVersionRef.current !== version
+    ) {
+      setUpdateNotificationOpen(true)
+    }
+  }, [updateState?.availableVersion, updateState?.status])
 
   useEffect(() => {
     let active = true
@@ -416,6 +472,37 @@ function App(): React.JSX.Element {
     setActivePage('home')
   }
 
+  const checkForUpdates = async (): Promise<UpdateState> => new UpdateService().check()
+
+  const downloadUpdate = async (): Promise<void> => new UpdateService().download()
+
+  const installUpdate = async (allowActiveSessions: boolean): Promise<UpdateInstallResult> => {
+    if (session && !allowActiveSessions) {
+      return {
+        status: 'confirmation-required',
+        activeSessionCount: 1,
+        source: 'renderer'
+      }
+    }
+    if (session) {
+      await connectionService.endSession(session.id)
+      setSession(null)
+      setActivePage('home')
+      await new Promise<void>((resolve) => {
+        window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+      })
+      return new UpdateService().install(false)
+    }
+    return new UpdateService().install(allowActiveSessions)
+  }
+
+  const dismissUpdateNotification = (): void => {
+    if (updateState?.availableVersion) {
+      dismissedUpdateVersionRef.current = updateState.availableVersion
+    }
+    setUpdateNotificationOpen(false)
+  }
+
   const signIn = async (email: string, password: string): Promise<void> => {
     authRevisionRef.current += 1
     setAuthBusy(true)
@@ -637,6 +724,10 @@ function App(): React.JSX.Element {
             onConfirmDisconnectChange={setConfirmDisconnect}
             onNotify={notify}
             backendAvailable={backendAvailable}
+            updateState={updateState}
+            onCheckUpdates={checkForUpdates}
+            onDownloadUpdate={downloadUpdate}
+            onShowUpdateNotification={() => setUpdateNotificationOpen(true)}
           />
         )
     }
@@ -652,6 +743,13 @@ function App(): React.JSX.Element {
           onDisconnect={disconnect}
           onError={reportRemoteError}
           onPending={pendingFeature}
+        />
+        <UpdateNotification
+          open={updateNotificationOpen}
+          state={updateState}
+          onDismiss={dismissUpdateNotification}
+          onDownload={downloadUpdate}
+          onInstall={installUpdate}
         />
         {toast && <ToastView toast={toast} onClose={() => setToast(null)} />}
       </>
@@ -670,6 +768,13 @@ function App(): React.JSX.Element {
       onSignOut={() => void signOut()}
     >
       {page()}
+      <UpdateNotification
+        open={updateNotificationOpen}
+        state={updateState}
+        onDismiss={dismissUpdateNotification}
+        onDownload={downloadUpdate}
+        onInstall={installUpdate}
+      />
       {authDevice && (
         <ConnectDialog
           device={authDevice}

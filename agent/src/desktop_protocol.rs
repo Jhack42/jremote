@@ -99,7 +99,12 @@ pub async fn run() -> crate::error::Result<()> {
                 match line? {
                     Some(line) => {
                         let response = handle_request(&line, &initialized, device_id.as_deref());
-                        emit(&sender, response);
+                        let should_shutdown = response["ok"] == true
+                            && response["result"]["status"] == "stopping";
+                        write_message(&mut stdout, &response).await?;
+                        if should_shutdown {
+                            break;
+                        }
                     }
                     None => break,
                 }
@@ -156,12 +161,14 @@ fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>)
         });
     };
 
+    let mut blocked_active_sessions = None;
     let response = if request.get("type").and_then(Value::as_str) != Some("request") {
         Err("El tipo de solicitud no es válido.")
     } else {
         match request.get("command").and_then(Value::as_str) {
             Some("status") => Ok(json!({
-                "status": if initialized.load(Ordering::Acquire) { "running" } else { "starting" }
+                "status": if initialized.load(Ordering::Acquire) { "running" } else { "starting" },
+                "activeSessionCount": crate::signaling::active_session_count()
             })),
             Some("version") => Ok(json!({
                 "version": env!("CARGO_PKG_VERSION"),
@@ -176,6 +183,20 @@ fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>)
                     "deviceId": device_id
                 }))
             }
+            Some("shutdown") => {
+                let allow_active_sessions =
+                    request.get("allowActiveSessions").and_then(Value::as_bool) == Some(true);
+                match crate::signaling::prepare_shutdown(allow_active_sessions) {
+                    Ok(active_session_count) => Ok(json!({
+                        "status": "stopping",
+                        "activeSessionCount": active_session_count
+                    })),
+                    Err(active_session_count) => {
+                        blocked_active_sessions = Some(active_session_count);
+                        Err("Hay sesiones remotas activas. Confirma su cierre antes de continuar.")
+                    }
+                }
+            }
             _ => Err("El comando solicitado no está permitido."),
         }
     };
@@ -187,12 +208,18 @@ fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>)
             "ok": true,
             "result": result
         }),
-        Err(message) => json!({
-            "type": "response",
-            "id": id,
-            "ok": false,
-            "error": { "message": message }
-        }),
+        Err(message) => {
+            json!({
+                "type": "response",
+                "id": id,
+                "ok": false,
+                "error": {
+                    "message": message,
+                    "code": if blocked_active_sessions.is_some() { Some("ACTIVE_SESSIONS") } else { None },
+                    "activeSessionCount": blocked_active_sessions
+                }
+            })
+        }
     }
 }
 
@@ -273,5 +300,18 @@ mod tests {
             malformed["message"],
             json!("El agente recibió una línea JSON no válida.")
         );
+    }
+
+    #[test]
+    fn protocol_stops_cleanly_when_no_remote_sessions_are_active() {
+        let initialized = AtomicBool::new(true);
+        let response = handle_request(
+            r#"{"type":"request","id":"stop1","command":"shutdown","allowActiveSessions":false}"#,
+            &initialized,
+            None,
+        );
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["status"], "stopping");
+        assert_eq!(response["result"]["activeSessionCount"], 0);
     }
 }

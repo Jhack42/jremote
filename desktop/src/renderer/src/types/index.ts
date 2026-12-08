@@ -105,8 +105,8 @@ export type UpdateStatus =
   | 'unsupported'
   | 'idle'
   | 'checking'
-  | 'available'
-  | 'not-available'
+  | 'update-available'
+  | 'up-to-date'
   | 'downloading'
   | 'downloaded'
   | 'installing'
@@ -119,11 +119,20 @@ export interface UpdateState {
   platform: string
   architecture: string
   availableVersion: string | null
+  releaseNotes: string | null
+  downloadSize: number | null
+  lastCheckedAt: string | null
   percent: number | null
   bytesPerSecond: number | null
   transferred: number | null
   total: number | null
   message: string | null
+}
+
+export interface UpdateInstallResult {
+  status: 'confirmation-required' | 'installing'
+  activeSessionCount: number
+  source: 'renderer' | 'agent'
 }
 
 export type PageId = 'home' | 'devices' | 'recent' | 'favorites' | 'transfers' | 'settings'

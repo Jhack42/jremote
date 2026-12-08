@@ -2,6 +2,7 @@ import type {
   AgentEvent,
   AgentProcessState,
   LocalDeviceInfo,
+  UpdateInstallResult,
   UpdateState,
   User
 } from '../renderer/src/types'
@@ -28,7 +29,7 @@ interface JRemoteApi {
   checkForUpdates: () => Promise<UpdateState>
   onUpdateState: (listener: (state: UpdateState) => void) => () => void
   downloadUpdate: () => Promise<void>
-  installUpdate: () => Promise<void>
+  installUpdate: (allowActiveSessions: boolean) => Promise<UpdateInstallResult>
 }
 
 declare global {

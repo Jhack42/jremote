@@ -8,6 +8,62 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+struct ActiveSessionState {
+    count: usize,
+    accepting: bool,
+}
+
+static ACTIVE_SESSION_STATE: OnceLock<Mutex<ActiveSessionState>> = OnceLock::new();
+
+pub fn active_session_count() -> usize {
+    active_session_state()
+        .lock()
+        .expect("active session state poisoned")
+        .count
+}
+
+pub fn prepare_shutdown(allow_active_sessions: bool) -> std::result::Result<usize, usize> {
+    let mut state = active_session_state()
+        .lock()
+        .expect("active session state poisoned");
+    if !shutdown_is_allowed(state.count, allow_active_sessions) {
+        return Err(state.count);
+    }
+    state.accepting = false;
+    Ok(state.count)
+}
+
+fn active_session_state() -> &'static Mutex<ActiveSessionState> {
+    ACTIVE_SESSION_STATE.get_or_init(|| {
+        Mutex::new(ActiveSessionState {
+            count: 0,
+            accepting: true,
+        })
+    })
+}
+
+fn shutdown_is_allowed(active_session_count: usize, allow_active_sessions: bool) -> bool {
+    active_session_count == 0 || allow_active_sessions
+}
+
+fn register_active_session() -> bool {
+    let mut state = active_session_state()
+        .lock()
+        .expect("active session state poisoned");
+    if !state.accepting {
+        return false;
+    }
+    state.count += 1;
+    true
+}
+
+fn finish_active_session() {
+    let mut state = active_session_state()
+        .lock()
+        .expect("active session state poisoned");
+    state.count = state.count.saturating_sub(1);
+}
+
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 
@@ -304,6 +360,10 @@ pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfi
                     if !active_sessions.insert(session.public_id.clone()) {
                         continue;
                     }
+                    if !register_active_session() {
+                        active_sessions.remove(&session.public_id);
+                        continue;
+                    }
                     info!(
                         session_id = %session.public_id,
                         "Sesión remota pendiente detectada; iniciando señalización."
@@ -335,7 +395,9 @@ pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfi
         tokio::select! {
             _ = tokio::time::sleep(SESSION_POLL_INTERVAL) => {}
             Some(session_id) = finished_rx.recv() => {
-                active_sessions.remove(&session_id);
+                if active_sessions.remove(&session_id) {
+                    finish_active_session();
+                }
             }
         }
     }
@@ -3041,7 +3103,8 @@ fn bounded_detail(detail: String) -> String {
 mod tests {
     use super::{
         AgentProgress, MAX_AGENT_PROGRESS_EVENTS, access_capabilities_payload,
-        capture_recovery_delay, sdp_video_codecs, send_frame, target_capture_fps,
+        capture_recovery_delay, sdp_video_codecs, send_frame, shutdown_is_allowed,
+        target_capture_fps,
     };
     use std::sync::Arc;
     use webrtc::data_channel::DataChannel;
@@ -3052,6 +3115,13 @@ mod tests {
             std::mem::size_of::<u32>() + 2 * std::mem::size_of::<u16>(),
             8
         );
+    }
+
+    #[test]
+    fn shutdown_requires_confirmation_when_sessions_are_active() {
+        assert!(shutdown_is_allowed(0, false));
+        assert!(!shutdown_is_allowed(2, false));
+        assert!(shutdown_is_allowed(2, true));
     }
 
     #[test]

@@ -1438,6 +1438,59 @@ code {
   width: 100%;
   margin-top: 0;
 }
+.update-notification-backdrop {
+  z-index: 20;
+}
+.update-notification {
+  width: min(100%, 460px);
+}
+.update-version-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 10px;
+  margin-top: 18px;
+}
+.update-version-summary div {
+  display: grid;
+  gap: 5px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.update-version-summary span {
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.update-version-summary strong {
+  color: var(--text);
+  font-size: 11px;
+}
+.update-release-notes {
+  max-height: 150px;
+  margin-top: 15px;
+  overflow: auto;
+  color: var(--text-secondary);
+  font-size: 10px;
+  line-height: 1.6;
+}
+.update-release-notes strong {
+  color: var(--text);
+}
+.update-release-notes p {
+  margin: 5px 0 0;
+  white-space: pre-wrap;
+}
+.update-notification .update-download-progress {
+  margin-top: 18px;
+  font-size: 10px;
+}
+.update-notification-actions {
+  flex-wrap: wrap;
+}
+.update-notification-actions .button {
+  min-height: 34px;
+}
 .session-page {
   display: flex;
   flex-direction: column;

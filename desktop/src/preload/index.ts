@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentEvent, UpdateState, User } from '../renderer/src/types'
+import type { AgentEvent, UpdateInstallResult, UpdateState, User } from '../renderer/src/types'
 
 const jremote = {
   loadAuthSession: () => ipcRenderer.invoke('jremote:auth-session-load'),
@@ -31,7 +31,10 @@ const jremote = {
     return () => ipcRenderer.removeListener('jremote:update-state', handler)
   },
   downloadUpdate: () => ipcRenderer.invoke('jremote:update-download'),
-  installUpdate: () => ipcRenderer.invoke('jremote:update-install')
+  installUpdate: async (allowActiveSessions: boolean): Promise<UpdateInstallResult> =>
+    parseUpdateInstallResult(
+      await ipcRenderer.invoke('jremote:update-install', allowActiveSessions)
+    )
 }
 
 contextBridge.exposeInMainWorld('jremote', jremote)
@@ -66,8 +69,8 @@ function isUpdateState(value: unknown): value is UpdateState {
     'unsupported',
     'idle',
     'checking',
-    'available',
-    'not-available',
+    'update-available',
+    'up-to-date',
     'downloading',
     'downloaded',
     'installing',
@@ -83,12 +86,36 @@ function isUpdateState(value: unknown): value is UpdateState {
     typeof state.platform === 'string' &&
     typeof state.architecture === 'string' &&
     (state.availableVersion === null || typeof state.availableVersion === 'string') &&
+    (state.releaseNotes === null || typeof state.releaseNotes === 'string') &&
+    isNullableNumber(state.downloadSize) &&
+    (state.lastCheckedAt === null || typeof state.lastCheckedAt === 'string') &&
     isNullableNumber(state.percent) &&
     isNullableNumber(state.bytesPerSecond) &&
     isNullableNumber(state.transferred) &&
     isNullableNumber(state.total) &&
     (state.message === null || typeof state.message === 'string')
   )
+}
+
+function parseUpdateInstallResult(value: unknown): UpdateInstallResult {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Electron devolvió un resultado de instalación no válido.')
+  }
+  const result = value as Record<string, unknown>
+  if (
+    (result.status !== 'confirmation-required' && result.status !== 'installing') ||
+    (result.source !== 'renderer' && result.source !== 'agent') ||
+    !Number.isSafeInteger(result.activeSessionCount) ||
+    typeof result.activeSessionCount !== 'number' ||
+    result.activeSessionCount < 0
+  ) {
+    throw new Error('Electron devolvió un resultado de instalación no válido.')
+  }
+  return {
+    status: result.status,
+    source: result.source,
+    activeSessionCount: result.activeSessionCount
+  }
 }
 
 function parseUpdateState(value: unknown): UpdateState {

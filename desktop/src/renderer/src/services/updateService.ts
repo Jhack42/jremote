@@ -1,4 +1,4 @@
-import type { UpdateState } from '../types'
+import type { UpdateInstallResult, UpdateState } from '../types'
 
 export class UpdateService {
   async getState(): Promise<UpdateState> {
@@ -27,11 +27,11 @@ export class UpdateService {
     await window.jremote.downloadUpdate()
   }
 
-  async install(): Promise<void> {
+  async install(allowActiveSessions: boolean): Promise<UpdateInstallResult> {
     if (!window.jremote)
       throw new Error(
         'La instalación de actualizaciones solo está disponible en la aplicación de escritorio.'
       )
-    await window.jremote.installUpdate()
+    return window.jremote.installUpdate(allowActiveSessions)
   }
 }

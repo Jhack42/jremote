@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { LocalDeviceInfo, UpdateState } from '../types'
-import { UpdateService } from '../services/updateService'
 import { Icon } from '../components/Icon'
 
 type Theme = 'dark' | 'light' | 'system'
@@ -27,6 +26,10 @@ interface SettingsPageProps {
   onConfirmDisconnectChange: (enabled: boolean) => void
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void
   backendAvailable: boolean
+  updateState: UpdateState | null
+  onCheckUpdates: () => Promise<UpdateState>
+  onDownloadUpdate: () => Promise<void>
+  onShowUpdateNotification: () => void
 }
 
 export function SettingsPage({
@@ -36,61 +39,28 @@ export function SettingsPage({
   confirmDisconnect,
   onConfirmDisconnectChange,
   onNotify,
-  backendAvailable
+  backendAvailable,
+  updateState,
+  onCheckUpdates,
+  onDownloadUpdate,
+  onShowUpdateNotification
 }: SettingsPageProps): React.JSX.Element {
   const [tab, setTab] = useState<SettingsTab>('general')
   const [autoStart, setAutoStart] = useState(false)
   const [minimizeToTray, setMinimizeToTray] = useState(true)
   const [confirmIncoming, setConfirmIncoming] = useState(true)
-  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
   const [deferredInstallVersion, setDeferredInstallVersion] = useState<string | null>(null)
-
-  useEffect(() => {
-    let active = true
-    const updates = new UpdateService()
-    const applyState = (next: UpdateState): void => {
-      if (!active) return
-      setUpdateState((current) => (current && current.sequence > next.sequence ? current : next))
-    }
-
-    let unsubscribe = (): void => {}
-    try {
-      unsubscribe = updates.onState(applyState)
-      void updates
-        .getState()
-        .then(applyState)
-        .catch((error: unknown) => {
-          if (!active) return
-          onNotify(
-            error instanceof Error
-              ? error.message
-              : 'No se pudo consultar el estado del actualizador.',
-            'error'
-          )
-        })
-    } catch (error) {
-      onNotify(
-        error instanceof Error ? error.message : 'El actualizador no está disponible.',
-        'error'
-      )
-    }
-    return () => {
-      active = false
-      unsubscribe()
-    }
-  }, [onNotify])
 
   const checkUpdates = async (): Promise<void> => {
     setDeferredInstallVersion(null)
     try {
-      const state = await new UpdateService().check()
-      setUpdateState((current) => (current && current.sequence > state.sequence ? current : state))
-      if (state.status === 'available') {
+      const state = await onCheckUpdates()
+      if (state.status === 'update-available') {
         onNotify(
           `Versión ${state.availableVersion ?? 'nueva'} disponible para descargar.`,
           'success'
         )
-      } else if (state.status === 'not-available') {
+      } else if (state.status === 'up-to-date') {
         onNotify('No hay actualizaciones disponibles.', 'success')
       } else if (state.status === 'error') {
         onNotify(state.message ?? 'No se pudieron buscar actualizaciones.', 'error')
@@ -107,21 +77,11 @@ export function SettingsPage({
 
   const downloadUpdate = async (): Promise<void> => {
     try {
-      await new UpdateService().download()
+      await onDownloadUpdate()
     } catch (error) {
+      onShowUpdateNotification()
       onNotify(
         error instanceof Error ? error.message : 'No se pudo descargar la actualización.',
-        'error'
-      )
-    }
-  }
-
-  const installUpdate = async (): Promise<void> => {
-    try {
-      await new UpdateService().install()
-    } catch (error) {
-      onNotify(
-        error instanceof Error ? error.message : 'No se pudo instalar la actualización.',
         'error'
       )
     }
@@ -408,7 +368,7 @@ export function SettingsPage({
                 <strong>{updateStatusLabel(updateState)}</strong>
                 <p>
                   {updateState?.message ??
-                    (updateState?.status === 'available'
+                    (updateState?.status === 'update-available'
                       ? `Versión ${updateState.availableVersion ?? 'nueva'} lista para descargar.`
                       : updateState?.status === 'downloaded'
                         ? `La versión ${updateState.availableVersion ?? 'nueva'} ya está descargada.`
@@ -439,13 +399,13 @@ export function SettingsPage({
                 </span>
               </div>
             )}
-            {updateState?.status === 'available' ? (
+            {updateState?.status === 'update-available' ? (
               <button className="button button-secondary" onClick={() => void downloadUpdate()}>
                 <Icon name="download" size={15} /> Descargar actualización
               </button>
             ) : updateState?.status === 'downloaded' ? (
               <div className="update-install-actions">
-                <button className="button button-primary" onClick={() => void installUpdate()}>
+                <button className="button button-primary" onClick={onShowUpdateNotification}>
                   <Icon name="refresh" size={15} /> Reiniciar ahora
                 </button>
                 {deferredInstallVersion !== updateState.availableVersion && (
@@ -482,6 +442,12 @@ export function SettingsPage({
             <p className="settings-footnote">
               <Icon name="shield" size={15} /> Windows y AppImage admiten actualización integrada.
               Los .deb requieren descargar e instalar manualmente una versión nueva.
+            </p>
+            <p className="settings-footnote">
+              Última comprobación:{' '}
+              {updateState?.lastCheckedAt
+                ? new Date(updateState.lastCheckedAt).toLocaleString()
+                : 'Todavía no se ha comprobado'}
             </p>
           </SettingsGroup>
         )
@@ -532,10 +498,10 @@ function updateStatusLabel(state: UpdateState | null): string {
       return 'Actualizaciones automáticas'
     case 'checking':
       return 'Buscando actualizaciones…'
-    case 'available':
+    case 'update-available':
       return `Versión ${state.availableVersion ?? 'nueva'} disponible`
-    case 'not-available':
-      return 'Tienes la versión más reciente'
+    case 'up-to-date':
+      return 'JRemote está actualizado'
     case 'downloading':
       return 'Descargando actualización…'
     case 'downloaded':
