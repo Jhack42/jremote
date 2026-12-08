@@ -89,7 +89,7 @@ use rtc::{
 };
 use serde_json::{Value, json};
 use tokio::{
-    sync::{mpsc, oneshot},
+    sync::{mpsc, oneshot, watch},
     time::{MissedTickBehavior, interval},
 };
 use tokio_tungstenite::{
@@ -345,18 +345,46 @@ async fn announce_access_capabilities(
     }
 }
 
-pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfig) -> Result<()> {
+pub async fn run(
+    client: ApiClient,
+    token: Zeroizing<String>,
+    config: AgentConfig,
+    mut remote_access: watch::Receiver<bool>,
+) -> Result<()> {
     let (finished_tx, mut finished_rx) = mpsc::unbounded_channel::<String>();
     let mut active_sessions = HashSet::new();
+    let mut retry_delay = Duration::from_secs(1);
+    let mut next_poll = tokio::time::Instant::now();
 
     loop {
-        match client.pending_sessions(&token).await {
+        if !*remote_access.borrow() {
+            tokio::select! {
+                changed = remote_access.changed() => {
+                    if changed.is_err() {
+                        return Ok(());
+                    }
+                }
+                Some(session_id) = finished_rx.recv() => {
+                    if active_sessions.remove(&session_id) {
+                        finish_active_session();
+                    }
+                }
+            }
+            continue;
+        }
+
+        tokio::time::sleep_until(next_poll).await;
+        let next_delay = match client.pending_sessions(&token).await {
             Ok(sessions) => {
+                retry_delay = Duration::from_secs(1);
                 debug!(
                     pending_sessions = sessions.len(),
                     "Consulta de sesiones remotas completada."
                 );
                 for session in sessions {
+                    if !*remote_access.borrow() {
+                        break;
+                    }
                     if !active_sessions.insert(session.public_id.clone()) {
                         continue;
                     }
@@ -373,8 +401,11 @@ pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfi
                     let finished = finished_tx.clone();
                     let session_id = session.public_id;
                     let config = config.clone();
+                    let remote_access = remote_access.clone();
                     tokio::spawn(async move {
-                        match run_session(client, token, config, session_id.clone()).await {
+                        match run_session(client, token, config, session_id.clone(), remote_access)
+                            .await
+                        {
                             Ok(()) => {
                                 info!(session_id, "Canal de señalización de sesión finalizado.")
                             }
@@ -385,18 +416,28 @@ pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfi
                         let _ = finished.send(session_id);
                     });
                 }
+                SESSION_POLL_INTERVAL
             }
             Err(error @ AgentError::Api(ApiError::CredentialRejected(_))) => return Err(error),
             Err(error) => {
-                warn!(reason = %error, "No se pudieron consultar sesiones remotas; se reintentará.")
+                warn!(reason = %error, "No se pudieron consultar sesiones remotas; se reintentará.");
+                let delay = crate::jittered_backoff(retry_delay);
+                retry_delay = retry_delay.saturating_mul(2).min(Duration::from_secs(30));
+                delay
             }
-        }
+        };
+        next_poll = tokio::time::Instant::now() + next_delay;
 
         tokio::select! {
-            _ = tokio::time::sleep(SESSION_POLL_INTERVAL) => {}
+            _ = tokio::time::sleep_until(next_poll) => {}
             Some(session_id) = finished_rx.recv() => {
                 if active_sessions.remove(&session_id) {
                     finish_active_session();
+                }
+            }
+            changed = remote_access.changed() => {
+                if changed.is_err() {
+                    return Ok(());
                 }
             }
         }
@@ -408,7 +449,12 @@ async fn run_session(
     token: Zeroizing<String>,
     config: AgentConfig,
     session_id: String,
+    mut remote_access: watch::Receiver<bool>,
 ) -> Result<()> {
+    if !*remote_access.borrow() {
+        return Ok(());
+    }
+
     let progress = AgentProgress::new();
     progress.record(
         "agent-session",
@@ -484,7 +530,23 @@ async fn run_session(
     let mut control_expiration_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut pending_candidates = Vec::new();
     let result = async {
-        while let Some(message) = websocket_receiver.next().await {
+        loop {
+            if !*remote_access.borrow() {
+                break;
+            }
+            let message = tokio::select! {
+                changed = remote_access.changed() => {
+                    if changed.is_err() || !*remote_access.borrow() {
+                        info!(session_id, "Se revocó el acceso remoto de la sesión.");
+                        break;
+                    }
+                    continue;
+                }
+                message = websocket_receiver.next() => message,
+            };
+            let Some(message) = message else {
+                break;
+            };
             let message = message.map_err(|error| AgentError::RemoteSession(error.to_string()))?;
             if let Message::Text(payload) = message {
                 let payload = payload.as_str();
@@ -3102,10 +3164,11 @@ fn bounded_detail(detail: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AgentProgress, MAX_AGENT_PROGRESS_EVENTS, access_capabilities_payload,
-        capture_recovery_delay, sdp_video_codecs, send_frame, shutdown_is_allowed,
-        target_capture_fps,
+        AgentProgress, MAX_AGENT_PROGRESS_EVENTS, access_capabilities_payload, sdp_video_codecs,
+        send_frame, shutdown_is_allowed,
     };
+    #[cfg(target_os = "linux")]
+    use super::{capture_recovery_delay, target_capture_fps};
     use std::sync::Arc;
     use webrtc::data_channel::DataChannel;
 

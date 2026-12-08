@@ -45,6 +45,13 @@ The PostgreSQL schema is managed manually with pgModeler. Flyway migrations
 are disabled at startup and Hibernate schema management is `none`; starting
 the application does not change the schema.
 
+For Desktop's stable device registration, apply
+[`doc/jremote_installation_id.sql`](doc/jremote_installation_id.sql) once to
+existing databases before deploying the updated backend. It adds a nullable
+installation identity and a per-owner unique index; existing devices are
+associated with the local installation when Desktop can identify exactly one
+legacy record by hostname and operating system.
+
 The backend authentication service requires the `public.auth_sessions` table.
 For databases created before that table was added, apply
 [`doc/auth_sessions.sql`](doc/auth_sessions.sql) manually, then restart the

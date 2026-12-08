@@ -5,6 +5,7 @@ use tracing::info;
 use zeroize::Zeroizing;
 
 use crate::{
+    AgentAuthenticationState, BackendConnectionState, DesktopBackendState, DeviceRegistrationState,
     api::{ApiClient, ApiError},
     config::AgentConfig,
     error::{AgentError, Result},
@@ -16,6 +17,8 @@ pub enum HeartbeatStatus {
     Online,
     #[serde(rename = "BUSY")]
     Busy,
+    #[serde(rename = "OFFLINE")]
+    Offline,
 }
 
 impl HeartbeatStatus {
@@ -23,12 +26,40 @@ impl HeartbeatStatus {
         match self {
             Self::Online => "ONLINE",
             Self::Busy => "BUSY",
+            Self::Offline => "OFFLINE",
         }
     }
 }
 
 pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfig) -> Result<()> {
-    run_with_shutdown(client, token, config, Box::pin(shutdown_signal())).await
+    let (_remote_access_sender, remote_access) = tokio::sync::watch::channel(true);
+    run_with_shutdown(
+        client,
+        token,
+        config,
+        Box::pin(shutdown_signal()),
+        None,
+        remote_access,
+    )
+    .await
+}
+
+pub(crate) async fn run_with_backend_state(
+    client: ApiClient,
+    token: Zeroizing<String>,
+    config: AgentConfig,
+    backend_state_sender: Option<tokio::sync::mpsc::UnboundedSender<DesktopBackendState>>,
+    remote_access: tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
+    run_with_shutdown(
+        client,
+        token,
+        config,
+        Box::pin(shutdown_signal()),
+        backend_state_sender,
+        remote_access,
+    )
+    .await
 }
 
 async fn run_with_shutdown(
@@ -36,6 +67,8 @@ async fn run_with_shutdown(
     token: Zeroizing<String>,
     config: AgentConfig,
     mut shutdown: Pin<Box<dyn Future<Output = Result<()>> + Send>>,
+    backend_state_sender: Option<tokio::sync::mpsc::UnboundedSender<DesktopBackendState>>,
+    mut remote_access: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let interval = Duration::from_secs(config.heartbeat_interval_seconds);
     let mut retry_delay = Duration::from_secs(1);
@@ -48,35 +81,116 @@ async fn run_with_shutdown(
     );
 
     loop {
+        let status = if *remote_access.borrow() {
+            HeartbeatStatus::Online
+        } else {
+            HeartbeatStatus::Offline
+        };
         tokio::select! {
             signal_result = shutdown.as_mut() => {
                 signal_result?;
                 crate::report_shutdown();
                 return Ok(());
             }
-            result = client.heartbeat(&token, HeartbeatStatus::Online) => {
+            changed = remote_access.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+            }
+            result = client.heartbeat(&token, status) => {
                 match result {
                     Ok(()) => {
+                        publish_backend_state(
+                            &backend_state_sender,
+                            DesktopBackendState::for_stored_credential(
+                                BackendConnectionState::Online,
+                            ),
+                        );
                         info!("Heartbeat aceptado por el backend.");
                         retry_delay = Duration::from_secs(1);
-                        if crate::wait_or_shutdown(interval, &mut shutdown).await? {
-                            crate::report_shutdown();
-                            return Ok(());
+                        tokio::select! {
+                            signal_result = shutdown.as_mut() => {
+                                signal_result?;
+                                crate::report_shutdown();
+                                return Ok(());
+                            }
+                            changed = remote_access.changed() => {
+                                if changed.is_err() {
+                                    return Ok(());
+                                }
+                            }
+                            () = tokio::time::sleep(interval) => {}
                         }
                     }
-                    Err(error) if is_terminal(&error) => return Err(error),
+                    Err(error) if is_terminal(&error) => {
+                        publish_backend_state(
+                            &backend_state_sender,
+                            if matches!(
+                                error,
+                                AgentError::Api(ApiError::CredentialRejected(_))
+                            ) {
+                                DesktopBackendState {
+                                    connection: BackendConnectionState::Online,
+                                    authentication: AgentAuthenticationState::AuthenticationRequired,
+                                    device_registration: DeviceRegistrationState::Registered,
+                                }
+                            } else {
+                                DesktopBackendState::for_stored_credential(
+                                    BackendConnectionState::ServerError,
+                                )
+                            },
+                        );
+                        return Err(error);
+                    }
                     Err(error) if crate::should_retry(&error) => {
+                        publish_backend_state(
+                            &backend_state_sender,
+                            DesktopBackendState::for_stored_credential(
+                                match error {
+                                    AgentError::Api(ApiError::Transport) => {
+                                        BackendConnectionState::Offline
+                                    }
+                                    _ => BackendConnectionState::ServerError,
+                                },
+                            ),
+                        );
                         crate::warn_retry(&error);
-                        if crate::wait_or_shutdown(retry_delay, &mut shutdown).await? {
-                            crate::report_shutdown();
-                            return Ok(());
+                        tokio::select! {
+                            signal_result = shutdown.as_mut() => {
+                                signal_result?;
+                                crate::report_shutdown();
+                                return Ok(());
+                            }
+                            changed = remote_access.changed() => {
+                                if changed.is_err() {
+                                    return Ok(());
+                                }
+                            }
+                            () = tokio::time::sleep(crate::jittered_backoff(retry_delay)) => {}
                         }
                         retry_delay = retry_delay.saturating_mul(2).min(max_retry_delay);
                     }
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        publish_backend_state(
+                            &backend_state_sender,
+                            DesktopBackendState::for_stored_credential(
+                                BackendConnectionState::ServerError,
+                            ),
+                        );
+                        return Err(error);
+                    }
                 }
             }
         }
+    }
+}
+
+fn publish_backend_state(
+    sender: &Option<tokio::sync::mpsc::UnboundedSender<DesktopBackendState>>,
+    state: DesktopBackendState,
+) {
+    if let Some(sender) = sender {
+        let _ = sender.send(state);
     }
 }
 
@@ -129,9 +243,14 @@ mod tests {
     fn only_supported_status_values_are_serialized() {
         assert_eq!(HeartbeatStatus::Online.as_str(), "ONLINE");
         assert_eq!(HeartbeatStatus::Busy.as_str(), "BUSY");
+        assert_eq!(HeartbeatStatus::Offline.as_str(), "OFFLINE");
         assert_eq!(
             serde_json::to_string(&HeartbeatStatus::Online).unwrap(),
             "\"ONLINE\""
+        );
+        assert_eq!(
+            serde_json::to_string(&HeartbeatStatus::Offline).unwrap(),
+            "\"OFFLINE\""
         );
     }
 
@@ -179,6 +298,7 @@ mod tests {
             let _ = shutdown_rx.await;
             Ok(())
         });
+        let (_remote_access_sender, remote_access) = tokio::sync::watch::channel(true);
 
         tokio::time::timeout(
             Duration::from_secs(5),
@@ -187,6 +307,8 @@ mod tests {
                 Zeroizing::new(TEST_TOKEN.to_owned()),
                 config,
                 shutdown,
+                None,
+                remote_access,
             ),
         )
         .await

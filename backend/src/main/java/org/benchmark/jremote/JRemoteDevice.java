@@ -37,6 +37,9 @@ public class JRemoteDevice extends PanacheEntityBase {
     @Column(name = "hostname", length = 255)
     public String hostname;
 
+    @Column(name = "installation_id", length = 64)
+    public String installationId;
+
     @Enumerated(EnumType.STRING)
     @Column(name = "operating_system", nullable = false, length = 30)
     public JRemoteOperatingSystem operatingSystem;

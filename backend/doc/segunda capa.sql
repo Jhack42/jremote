@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS jremote_devices (
 
     device_name VARCHAR(150) NOT NULL,
     hostname VARCHAR(255),
+    installation_id VARCHAR(64),
 
     -- WINDOWS, LINUX, MACOS, OTHER
     operating_system VARCHAR(30) NOT NULL,
@@ -39,12 +40,37 @@ CREATE TABLE IF NOT EXISTS jremote_devices (
     CONSTRAINT chk_jremote_device_os
         CHECK (operating_system IN ('WINDOWS', 'LINUX', 'MACOS', 'OTHER')),
 
+    CONSTRAINT chk_jremote_installation_id
+        CHECK (installation_id IS NULL OR installation_id ~ '^[0-9a-f]{64}$'),
+
     CONSTRAINT chk_jremote_device_status
         CHECK (status IN ('ONLINE', 'OFFLINE', 'BUSY')),
 
     CONSTRAINT chk_jremote_disabled_device_offline
         CHECK (is_enabled OR status = 'OFFLINE')
 );
+
+ALTER TABLE jremote_devices
+    ADD COLUMN IF NOT EXISTS installation_id VARCHAR(64);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_constraint
+        WHERE conname = 'chk_jremote_installation_id'
+          AND conrelid = 'public.jremote_devices'::regclass
+    ) THEN
+        ALTER TABLE jremote_devices
+            ADD CONSTRAINT chk_jremote_installation_id
+            CHECK (installation_id IS NULL OR installation_id ~ '^[0-9a-f]{64}$');
+    END IF;
+END
+$$;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jremote_devices_owner_installation
+    ON jremote_devices(owner_user_id, installation_id)
+    WHERE installation_id IS NOT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_jremote_devices_owner
     ON jremote_devices(owner_user_id);

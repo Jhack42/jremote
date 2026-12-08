@@ -10,12 +10,14 @@ const osGlyph: Record<Device['operatingSystem'], string> = {
 
 interface DeviceCardProps {
   device: Device
+  onCopyDiagnostic?: () => void
   onConnect: (device: Device) => void
   onToggleFavorite: (id: string) => void
 }
 
 export function DeviceCard({
   device,
+  onCopyDiagnostic,
   onConnect,
   onToggleFavorite
 }: DeviceCardProps): React.JSX.Element {
@@ -38,6 +40,16 @@ export function DeviceCard({
           />
           <span>{device.lastSeen}</span>
         </div>
+        {onCopyDiagnostic && (
+          <button
+            className="text-button device-diagnostic-copy"
+            type="button"
+            onClick={onCopyDiagnostic}
+            aria-label={`Copiar diagnóstico de ${device.name}`}
+          >
+            <Icon name="copy" size={13} /> Copiar diagnóstico
+          </button>
+        )}
       </div>
       <button
         className={`icon-button favorite-button ${device.favorite ? 'is-favorite' : ''}`}

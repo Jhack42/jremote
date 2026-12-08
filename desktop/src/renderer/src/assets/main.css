@@ -47,6 +47,20 @@
   background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
   box-shadow: var(--shadow);
 }
+.insecure-http-warning {
+  position: fixed;
+  z-index: 9999;
+  bottom: 14px;
+  left: 50%;
+  max-width: calc(100vw - 28px);
+  padding: 9px 13px;
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+  color: var(--warning);
+  font-size: 11px;
+}
 .backend-offline-icon {
   flex: 0 0 auto;
   color: var(--danger);
@@ -208,15 +222,39 @@ button {
   flex: 1;
   min-height: 25px;
 }
-.service-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 9px 15px;
-  color: var(--text-muted);
-  font-size: 10px;
+.connection-status-panel {
+  display: grid;
+  gap: 7px;
+  padding: 10px 9px 13px;
   border-bottom: 1px solid var(--line);
-  margin-bottom: 9px;
+  margin-bottom: 8px;
+}
+.connection-status-panel > strong {
+  margin-bottom: 2px;
+  color: var(--text-muted);
+  font-size: 8px;
+  letter-spacing: 0.9px;
+}
+.connection-status-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 8px;
+}
+.connection-status-row > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+  text-align: right;
+}
+.connection-status-row .status-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  margin: 0;
+  box-shadow: none;
 }
 .demo-tag,
 .mini-demo {
@@ -334,6 +372,17 @@ button {
 .icon-button:hover {
   color: var(--text);
   background: var(--surface-hover);
+}
+.remote-access-key.locked {
+  color: var(--text-muted);
+}
+.remote-access-key.allowed {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+}
+.remote-access-key.allowed:hover {
+  color: var(--warning);
+  background: color-mix(in srgb, var(--warning) 17%, transparent);
 }
 .page-scroll {
   flex: 1;
@@ -775,6 +824,10 @@ code {
   align-items: center;
   gap: 6px;
   color: var(--text-secondary);
+  font-size: 9px;
+}
+.device-diagnostic-copy {
+  margin-top: 3px;
   font-size: 9px;
 }
 .favorite-button {
@@ -1481,6 +1534,13 @@ code {
   margin: 5px 0 0;
   white-space: pre-wrap;
 }
+.update-release-notes a {
+  color: var(--accent);
+  text-decoration: underline;
+}
+.update-release-notes code {
+  font-family: var(--font-mono);
+}
 .update-notification .update-download-progress {
   margin-top: 18px;
   font-size: 10px;
@@ -2093,6 +2153,11 @@ code {
   box-shadow: var(--shadow);
   animation: dialog-in 0.2s ease-out;
 }
+.dialog.device-registration-dialog {
+  width: min(100%, 480px);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+}
 @keyframes fade-in {
   from {
     opacity: 0;
@@ -2138,6 +2203,61 @@ code {
   color: var(--text-secondary);
   font-size: 10px;
   line-height: 1.7;
+}
+.device-authorization-notice {
+  margin: 15px 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.device-authorization-notice h3 {
+  margin: 0 0 8px;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.device-authorization-notice ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 16px;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 1.55;
+}
+.device-authorization-notice p {
+  margin: 9px 0 0;
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.55;
+}
+.device-authorization-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 11px;
+  color: var(--text);
+  font-size: 10px;
+  line-height: 1.5;
+  cursor: pointer;
+}
+.device-authorization-check input {
+  flex: 0 0 auto;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+}
+.remote-access-dialog {
+  width: min(100%, 440px);
+}
+.remote-access-icon-allowed {
+  color: var(--warning);
+}
+.remote-access-security-note {
+  margin: 14px 0 0;
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.65;
 }
 .dialog-device-id {
   display: flex;

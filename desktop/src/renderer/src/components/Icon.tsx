@@ -85,6 +85,12 @@ const paths: Record<string, React.ReactNode> = {
       <path d="m9 12 2 2 4-4" />
     </>
   ),
+  key: (
+    <>
+      <circle cx="8" cy="15" r="5" />
+      <path d="m11.5 11.5 9-9M17 6l3 3m-7 1 3 3" />
+    </>
+  ),
   wifi: (
     <>
       <path d="M5 12.5a11 11 0 0 1 14 0M8 16a6.5 6.5 0 0 1 8 0m-5 3h.01" />

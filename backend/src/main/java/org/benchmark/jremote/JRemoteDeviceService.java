@@ -30,18 +30,67 @@ public class JRemoteDeviceService {
     public record VisibleDevice(JRemoteDevice device, String permission) {
     }
 
-    public record Registration(JRemoteDevice device, JRemoteAgentCredentialService.IssuedCredential credential) {
+    public record Registration(JRemoteDevice device, JRemoteAgentCredentialService.IssuedCredential credential,
+                               boolean alreadyRegistered) {
     }
 
     @Transactional
     public Registration register(long ownerUserId, String name, String hostname, String operatingSystem,
-                                 String osVersion, String architecture, String agentVersion) {
+                                 String osVersion, String architecture, String agentVersion,
+                                 String installationId) {
+        String normalizedName = requiredText(name, 150, "El nombre del dispositivo es requerido");
+        String normalizedHostname = optionalText(hostname, 255, "El hostname no puede superar 255 caracteres");
+        JRemoteOperatingSystem parsedOperatingSystem = parseOperatingSystem(operatingSystem);
+        String normalizedInstallationId = normalizeInstallationId(installationId);
+        if (normalizedInstallationId != null) {
+            String lockKey = ownerUserId + ":" + normalizedInstallationId;
+            entityManager.createNativeQuery(
+                            "SELECT pg_advisory_xact_lock(hashtextextended(:lockKey, 0))")
+                    .setParameter("lockKey", lockKey)
+                    .getSingleResult();
+            List<JRemoteDevice> existing = entityManager.createQuery(
+                            "SELECT d FROM JRemoteDevice d " +
+                                    "WHERE d.ownerUserId = :ownerUserId AND d.installationId = :installationId",
+                            JRemoteDevice.class)
+                    .setParameter("ownerUserId", ownerUserId)
+                    .setParameter("installationId", normalizedInstallationId)
+                    .setMaxResults(1)
+                    .getResultList();
+            if (!existing.isEmpty()) {
+                return new Registration(existing.getFirst(), null, true);
+            }
+            if (normalizedHostname != null) {
+                List<JRemoteDevice> legacy = entityManager.createQuery(
+                                "SELECT d FROM JRemoteDevice d " +
+                                        "WHERE d.ownerUserId = :ownerUserId AND d.installationId IS NULL " +
+                                        "AND d.hostname = :hostname AND d.operatingSystem = :operatingSystem",
+                                JRemoteDevice.class)
+                        .setParameter("ownerUserId", ownerUserId)
+                        .setParameter("hostname", normalizedHostname)
+                        .setParameter("operatingSystem", parsedOperatingSystem)
+                        .setMaxResults(2)
+                        .getResultList();
+                if (legacy.size() == 1) {
+                    JRemoteDevice device = legacy.getFirst();
+                    device.installationId = normalizedInstallationId;
+                    device.updatedAt = Instant.now();
+                    entityManager.flush();
+                    return new Registration(device, null, true);
+                }
+                if (legacy.size() > 1) {
+                    throw new JRemoteException(409,
+                            "Hay varios dispositivos antiguos con este hostname. Selecciona cuál asociar antes de continuar.");
+                }
+            }
+        }
+
         JRemoteDevice device = new JRemoteDevice();
         device.publicId = UUID.randomUUID();
         device.ownerUserId = ownerUserId;
-        device.deviceName = requiredText(name, 150, "El nombre del dispositivo es requerido");
-        device.hostname = optionalText(hostname, 255, "El hostname no puede superar 255 caracteres");
-        device.operatingSystem = parseOperatingSystem(operatingSystem);
+        device.deviceName = normalizedName;
+        device.hostname = normalizedHostname;
+        device.installationId = normalizedInstallationId;
+        device.operatingSystem = parsedOperatingSystem;
         device.osVersion = optionalText(osVersion, 100, "La versión del sistema operativo no puede superar 100 caracteres");
         device.architecture = optionalText(architecture, 50, "La arquitectura no puede superar 50 caracteres");
         device.agentVersion = optionalText(agentVersion, 50, "La versión del agente no puede superar 50 caracteres");
@@ -52,7 +101,18 @@ public class JRemoteDeviceService {
 
         entityManager.persist(device);
         entityManager.flush();
-        return new Registration(device, credentialService.issue(device, "initial"));
+        return new Registration(device, credentialService.issue(device, "initial"), false);
+    }
+
+    private String normalizeInstallationId(String installationId) {
+        if (installationId == null || installationId.isBlank()) {
+            return null;
+        }
+        String normalized = installationId.trim();
+        if (!normalized.matches("[0-9a-f]{64}")) {
+            throw new JRemoteException(400, "La identidad estable del agente no tiene un formato válido");
+        }
+        return normalized;
     }
 
     @Transactional
@@ -126,8 +186,10 @@ public class JRemoteDeviceService {
 
     @Transactional
     public JRemoteDevice heartbeat(String token, JRemoteDeviceStatus requestedStatus) {
-        if (requestedStatus != JRemoteDeviceStatus.ONLINE && requestedStatus != JRemoteDeviceStatus.BUSY) {
-            throw new JRemoteException(400, "El heartbeat solo admite ONLINE o BUSY");
+        if (requestedStatus != JRemoteDeviceStatus.ONLINE
+                && requestedStatus != JRemoteDeviceStatus.BUSY
+                && requestedStatus != JRemoteDeviceStatus.OFFLINE) {
+            throw new JRemoteException(400, "Estado de heartbeat no válido");
         }
         JRemoteDevice device = credentialService.authenticate(token);
         Instant now = Instant.now();

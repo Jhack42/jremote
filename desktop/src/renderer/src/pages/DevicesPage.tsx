@@ -1,23 +1,27 @@
 import { useMemo, useState } from 'react'
-import type { Device, LanDevice } from '../types'
+import type { Device, LanDevice, LocalDeviceInfo } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
 import { Icon } from '../components/Icon'
 
 interface DevicesPageProps {
   devices: Device[]
   lanDevices: LanDevice[]
+  localDevice: LocalDeviceInfo | null
   loading: boolean
   onConnect: (device: Device) => void
   onToggleFavorite: (id: string) => void
+  onCopyDiagnostic: (device: Device) => void
   onAddDevice: () => void
 }
 
 export function DevicesPage({
   devices,
   lanDevices,
+  localDevice,
   loading,
   onConnect,
   onToggleFavorite,
+  onCopyDiagnostic,
   onAddDevice
 }: DevicesPageProps): React.JSX.Element {
   const [query, setQuery] = useState('')
@@ -85,6 +89,11 @@ export function DevicesPage({
             <DeviceCard
               key={device.id}
               device={device}
+              onCopyDiagnostic={
+                isLocalDevice(device, localDevice) && device.status !== 'online'
+                  ? () => onCopyDiagnostic(device)
+                  : undefined
+              }
               onConnect={onConnect}
               onToggleFavorite={onToggleFavorite}
             />
@@ -168,4 +177,12 @@ export function DevicesPage({
       </section>
     </div>
   )
+}
+
+function isLocalDevice(device: Device, localDevice: LocalDeviceInfo | null): boolean {
+  if (!localDevice || device.operatingSystem !== localDevice.operatingSystem) return false
+  const localHostname = localDevice.name.trim().toLocaleLowerCase()
+  const backendHostname = device.hostname?.trim().toLocaleLowerCase()
+  const backendName = device.name.trim().toLocaleLowerCase()
+  return backendHostname ? backendHostname === localHostname : backendName === localHostname
 }

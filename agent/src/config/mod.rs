@@ -38,7 +38,15 @@ impl Default for AgentConfig {
 
 impl AgentConfig {
     pub fn new(server_url: &str) -> Result<Self> {
-        let server_url = validate_server_url(server_url)?;
+        Self::new_with_server_url_policy(server_url, false)
+    }
+
+    pub fn new_with_server_url_policy(
+        server_url: &str,
+        allow_insecure_remote_http_dev: bool,
+    ) -> Result<Self> {
+        let server_url =
+            validate_server_url_with_policy(server_url, allow_insecure_remote_http_dev)?;
         Ok(Self {
             server_url,
             ..Self::default()
@@ -59,6 +67,32 @@ impl AgentConfig {
         let config: Self =
             toml::from_str(&contents).map_err(|_| AgentError::ConfigurationFormat)?;
         config.validate()?;
+        Ok(config)
+    }
+
+    pub fn load_with_server_url(server_url: &str) -> Result<Self> {
+        Self::load_with_server_url_policy(server_url, false)
+    }
+
+    pub fn load_with_server_url_policy(
+        server_url: &str,
+        allow_insecure_remote_http_dev: bool,
+    ) -> Result<Self> {
+        let path = config_path()?;
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => Some(contents),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(AgentError::ConfigurationIo(error)),
+        };
+        let mut config = match contents {
+            Some(contents) => {
+                toml::from_str(&contents).map_err(|_| AgentError::ConfigurationFormat)?
+            }
+            None => Self::default(),
+        };
+        config.server_url =
+            validate_server_url_with_policy(server_url, allow_insecure_remote_http_dev)?;
+        config.validate_with_policy(allow_insecure_remote_http_dev)?;
         Ok(config)
     }
 
@@ -84,7 +118,11 @@ impl AgentConfig {
     }
 
     fn validate(&self) -> Result<()> {
-        validate_server_url(&self.server_url)?;
+        self.validate_with_policy(false)
+    }
+
+    fn validate_with_policy(&self, allow_insecure_remote_http_dev: bool) -> Result<()> {
+        validate_server_url_with_policy(&self.server_url, allow_insecure_remote_http_dev)?;
         if self.heartbeat_interval_seconds == 0 || self.request_timeout_seconds == 0 {
             return Err(AgentError::Configuration(
                 "Los intervalos de heartbeat y timeout deben ser mayores que cero.",
@@ -100,6 +138,13 @@ impl AgentConfig {
 }
 
 pub fn validate_server_url(value: &str) -> Result<String> {
+    validate_server_url_with_policy(value, false)
+}
+
+pub fn validate_server_url_with_policy(
+    value: &str,
+    allow_insecure_remote_http_dev: bool,
+) -> Result<String> {
     let mut url = Url::parse(value.trim())
         .map_err(|_| AgentError::Configuration("La URL del backend no es válida."))?;
     if !matches!(url.scheme(), "https" | "http")
@@ -113,13 +158,17 @@ pub fn validate_server_url(value: &str) -> Result<String> {
             "Usa una URL base HTTP(S), sin credenciales, ruta, query ni fragmento.",
         ));
     }
-    if url.scheme() == "http" && !is_loopback(&url) {
+    if url.scheme() == "http" && !is_loopback(&url) && !allow_insecure_remote_http_dev {
         return Err(AgentError::Configuration(
-            "HTTP sin TLS solo se permite para un backend local; usa HTTPS para redes.",
+            "HTTP remoto requiere autorización explícita de desarrollo; usa HTTPS fuera de ese modo.",
         ));
     }
     url.set_path("/");
     Ok(url.to_string().trim_end_matches('/').to_owned())
+}
+
+pub fn is_loopback_url(value: &str) -> bool {
+    Url::parse(value).is_ok_and(|url| is_loopback(&url))
 }
 
 fn is_loopback(url: &Url) -> bool {
@@ -179,7 +228,7 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{AgentConfig, validate_server_url};
+    use super::{AgentConfig, validate_server_url, validate_server_url_with_policy};
     use crate::error::AgentError;
 
     #[test]
@@ -200,6 +249,16 @@ mod tests {
             validate_server_url("http://remote.example"),
             Err(AgentError::Configuration(_))
         ));
+    }
+
+    #[test]
+    fn permits_remote_http_only_with_explicit_development_policy() {
+        assert_eq!(
+            validate_server_url_with_policy("http://192.168.1.100:9011", true).unwrap(),
+            "http://192.168.1.100:9011"
+        );
+        assert!(validate_server_url_with_policy("http://192.168.1.100:9011", false).is_err());
+        assert!(validate_server_url("http://192.168.1.100:9011").is_err());
     }
 
     #[test]

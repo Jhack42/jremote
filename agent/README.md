@@ -37,7 +37,7 @@ La vinculación solicita la credencial de forma interactiva, sin mostrarla en el
 - Los logs no incluyen el token, cabeceras de autorización ni cuerpos de error del backend.
 - La configuración y la entrada del almacén se comparten por cuenta del sistema operativo: ejecuta una instancia vinculada por usuario del sistema.
 
-El token inicial se obtiene una sola vez al registrar el dispositivo en la web. Cópialo directamente en el prompt de `enroll`; no lo pongas en argumentos de terminal, variables de entorno ni archivos.
+El token inicial se obtiene al registrar el dispositivo. Para el flujo independiente, cópialo directamente en el prompt de `enroll`; no lo pongas en argumentos de terminal, variables de entorno ni archivos. Desktop realiza el enrolamiento automáticamente al registrar el dispositivo desde la aplicación.
 
 ## Linux
 
@@ -305,8 +305,10 @@ Las pruebas usan un servidor HTTP simulado y no crean dispositivos ni credencial
 
 ### Integración Desktop y descubrimiento LAN
 
-Al iniciarse con el subcomando interno `desktop`, el agente crea o carga una identidad Ed25519 local en `lan-identity.pk8`, dentro del directorio de configuración del usuario. En sistemas Unix, el directorio queda con permisos `0700` y la clave con `0600`. El agente anuncia únicamente nombre del equipo, sistema operativo, fingerprint público, versión de protocolo y timestamp; cada anuncio se firma y los anuncios inválidos, alterados o vencidos se descartan.
+Al iniciarse con el subcomando interno `desktop`, Electron proporciona `JREMOTE_BACKEND_URL` a partir de `VITE_API_URL`; el agente no requiere copiar esa URL a `agent.toml`. Si existe una credencial en el almacén seguro, inicia heartbeats y señalización con esa URL. Al registrar un dispositivo en Desktop, Electron envía al agente la credencial emitida por el backend; el agente la valida con un heartbeat y la guarda en el almacén seguro antes de iniciar la conexión persistente.
+
+El agente también crea o carga una identidad Ed25519 local en `lan-identity.pk8`, dentro del directorio de configuración del usuario. En sistemas Unix, el directorio queda con permisos `0700` y la clave con `0600`. El agente anuncia únicamente nombre del equipo, sistema operativo, fingerprint público, versión de protocolo y timestamp; cada anuncio se firma y los anuncios inválidos, alterados o vencidos se descartan.
 
 Los anuncios se envían cada 3 segundos a `239.255.42.99:48763` con TTL 1. Los peers pasan a offline tras 15 segundos sin anuncios y se eliminan de la lista tras 5 minutos. El equipo debe permitir UDP multicast en ese puerto. Un reloj del sistema desfasado más de unos segundos puede impedir validar los anuncios.
 
-El descubrimiento continúa aunque falte la configuración o credencial del backend; ese error se informa por el canal de diagnóstico JSON Lines, sin finalizar el agente local. Esta versión solo detecta y muestra peers. Todavía no ofrece señalización directa, emparejamiento, solicitud de consentimiento ni transporte WebRTC LAN; por tanto, un peer visible no puede recibir una conexión por este mecanismo. `run` y las sesiones por backend conservan su flujo existente.
+El descubrimiento continúa si todavía no hay una credencial vinculada; el agente informa el diagnóstico por JSON Lines y espera el enrolamiento de Desktop, sin finalizar el proceso local. Esta versión solo detecta y muestra peers. Todavía no ofrece señalización directa, emparejamiento, solicitud de consentimiento ni transporte WebRTC LAN; por tanto, un peer visible no puede recibir una conexión por este mecanismo. `run` y las sesiones por backend conservan su flujo existente.

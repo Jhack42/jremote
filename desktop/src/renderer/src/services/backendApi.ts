@@ -14,6 +14,7 @@ export class ApiError extends Error {
 export interface BackendDevice {
   publicId: string
   deviceName: string
+  hostname: string | null
   operatingSystem: 'WINDOWS' | 'LINUX' | 'MACOS' | 'OTHER'
   status: 'ONLINE' | 'OFFLINE' | 'BUSY'
   lastSeenAt: string | null
@@ -28,6 +29,7 @@ export interface DeviceRegistrationRequest {
   osVersion: string | null
   architecture: string | null
   agentVersion: string | null
+  installationId?: string | null
 }
 
 export interface DeviceRegistration {
@@ -36,7 +38,8 @@ export interface DeviceRegistration {
     id: number
     token: string
     expiresAt: string
-  }
+  } | null
+  alreadyRegistered: boolean
 }
 
 export interface BackendSession {
@@ -75,6 +78,22 @@ function getApiBaseUrl(): string {
     throw new ApiError('El backend debe usar HTTP o HTTPS.', 'INVALID_API_URL')
   }
   return url.toString().replace(/\/+$/, '')
+}
+
+export function isUsingInsecureRemoteHttp(): boolean {
+  const url = new URL(getApiBaseUrl())
+  const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  const isLoopback =
+    hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+  return (
+    import.meta.env.DEV &&
+    url.protocol === 'http:' &&
+    !isLoopback
+  )
+}
+
+export function getConfiguredBackendOrigin(): string {
+  return new URL(getApiBaseUrl()).origin
 }
 
 async function apiRequest(path: string, init: RequestInit = {}): Promise<unknown> {
@@ -217,6 +236,7 @@ function parseBackendDevice(value: unknown, favorite: boolean): BackendDevice {
   return {
     publicId: value.publicId,
     deviceName: value.deviceName,
+    hostname: typeof value.hostname === 'string' ? value.hostname : null,
     operatingSystem: value.operatingSystem,
     status: value.status,
     lastSeenAt: value.lastSeenAt,
@@ -234,9 +254,15 @@ function parseDeviceList(value: unknown, favoriteIds: Set<string>): BackendDevic
 }
 
 function parseDeviceRegistration(value: unknown): DeviceRegistration {
-  if (!isRecord(value) || value.success !== true || !isRecord(value.credential)) {
+  if (!isRecord(value) || value.success !== true || typeof value.alreadyRegistered !== 'boolean') {
     throw invalidResponse()
   }
+  const device = parseBackendDevice(value.device, false)
+  if (value.alreadyRegistered) {
+    if (value.credential !== null) throw invalidResponse()
+    return { device, credential: null, alreadyRegistered: true }
+  }
+  if (!isRecord(value.credential)) throw invalidResponse()
   const { id, token, expiresAt } = value.credential
   if (
     typeof id !== 'number' ||
@@ -248,9 +274,25 @@ function parseDeviceRegistration(value: unknown): DeviceRegistration {
     throw invalidResponse()
   }
   return {
-    device: parseBackendDevice(value.device, false),
-    credential: { id, token, expiresAt }
+    device,
+    credential: { id, token, expiresAt },
+    alreadyRegistered: false
   }
+}
+
+function parseCredential(value: unknown): NonNullable<DeviceRegistration['credential']> {
+  if (!isRecord(value)) throw invalidResponse()
+  const { id, token, expiresAt } = value
+  if (
+    typeof id !== 'number' ||
+    !Number.isSafeInteger(id) ||
+    !requiredString(token) ||
+    token.length > 4096 ||
+    !isTimestamp(expiresAt)
+  ) {
+    throw invalidResponse()
+  }
+  return { id, token, expiresAt }
 }
 
 function parseSession(value: unknown): BackendSession {
@@ -456,6 +498,11 @@ export const devicesService = {
         request.operatingSystem !== 'LINUX' &&
         request.operatingSystem !== 'MACOS' &&
         request.operatingSystem !== 'OTHER') ||
+      !(
+        request.installationId === undefined ||
+        request.installationId === null ||
+        /^[0-9a-f]{64}$/.test(request.installationId)
+      ) ||
       ![request.osVersion, request.architecture, request.agentVersion].every(
         (value) => value === null || (typeof value === 'string' && value.length <= 255)
       )
@@ -473,6 +520,15 @@ export const devicesService = {
           deviceName: request.deviceName.trim(),
           hostname: request.hostname?.trim() || null
         })
+      })
+    )
+  },
+
+  async issueCredential(deviceId: string): Promise<NonNullable<DeviceRegistration['credential']>> {
+    return parseCredential(
+      await apiRequest(`/api/jremote/devices/${encodeURIComponent(deviceId)}/credentials`, {
+        method: 'POST',
+        body: JSON.stringify({ name: 'Desktop reauthorization' })
       })
     )
   },

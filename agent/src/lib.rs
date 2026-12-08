@@ -22,6 +22,8 @@ pub(crate) mod video;
 
 use std::time::Duration;
 
+use serde::Serialize;
+use tokio::sync::{mpsc, watch};
 use tracing::{info, warn};
 use zeroize::Zeroizing;
 
@@ -32,13 +34,89 @@ use crate::{
     heartbeat::HeartbeatStatus,
 };
 
-pub async fn enroll(server_url: &str, token: Zeroizing<String>) -> Result<()> {
-    auth::validate_token(&token)?;
-    let config = AgentConfig::new(server_url)?;
-    let client = ApiClient::new(&config)?;
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum BackendConnectionState {
+    Connecting,
+    Online,
+    Offline,
+    ServerError,
+}
 
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum AgentAuthenticationState {
+    Checking,
+    Registered,
+    EnrollmentRequired,
+    AuthenticationRequired,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum DeviceRegistrationState {
+    Unknown,
+    Registered,
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DesktopBackendState {
+    pub connection: BackendConnectionState,
+    pub authentication: AgentAuthenticationState,
+    pub device_registration: DeviceRegistrationState,
+}
+
+impl DesktopBackendState {
+    pub(crate) fn connecting() -> Self {
+        Self {
+            connection: BackendConnectionState::Connecting,
+            authentication: AgentAuthenticationState::Checking,
+            device_registration: DeviceRegistrationState::Unknown,
+        }
+    }
+
+    pub(crate) fn for_stored_credential(connection: BackendConnectionState) -> Self {
+        Self {
+            connection,
+            authentication: AgentAuthenticationState::Registered,
+            device_registration: DeviceRegistrationState::Registered,
+        }
+    }
+}
+
+pub(crate) fn jittered_backoff(delay: Duration) -> Duration {
+    let max_millis = delay.as_millis() as u64;
+    let min_millis = max_millis / 2;
+    Duration::from_millis(rand::random_range(min_millis..=max_millis))
+}
+
+pub async fn enroll(server_url: &str, token: Zeroizing<String>) -> Result<()> {
+    let config = AgentConfig::new(server_url)?;
+    enroll_with_config(config, token, true).await
+}
+
+pub async fn enroll_desktop(
+    server_url: &str,
+    token: Zeroizing<String>,
+    allow_insecure_remote_http_dev: bool,
+) -> Result<()> {
+    let config =
+        AgentConfig::new_with_server_url_policy(server_url, allow_insecure_remote_http_dev)?;
+    enroll_with_config(config, token, false).await
+}
+
+async fn enroll_with_config(
+    config: AgentConfig,
+    token: Zeroizing<String>,
+    save_config: bool,
+) -> Result<()> {
+    auth::validate_token(&token)?;
+    let client = ApiClient::new(&config)?;
     client.heartbeat(&token, HeartbeatStatus::Online).await?;
-    config.save()?;
+    if save_config {
+        config.save()?;
+    }
     auth::store_token(&token)?;
     info!("Dispositivo autenticado y credencial guardada en el almacén seguro del sistema.");
     Ok(())
@@ -49,21 +127,57 @@ pub async fn run() -> Result<()> {
 }
 
 pub async fn run_with_ready(on_ready: impl FnOnce() + Send) -> Result<()> {
+    prepare_runtime().await;
+    let config = AgentConfig::load()?;
+    let (_remote_access_sender, remote_access) = watch::channel(true);
+    run_with_config(config, on_ready, None, remote_access).await
+}
+
+pub(crate) async fn run_desktop_backend(
+    server_url: &str,
+    allow_insecure_remote_http_dev: bool,
+    backend_state_sender: mpsc::UnboundedSender<DesktopBackendState>,
+    remote_access: watch::Receiver<bool>,
+    on_ready: impl FnOnce() + Send,
+) -> Result<()> {
+    let config =
+        AgentConfig::load_with_server_url_policy(server_url, allow_insecure_remote_http_dev)?;
+    run_with_config(config, on_ready, Some(backend_state_sender), remote_access).await
+}
+
+pub(crate) async fn prepare_runtime() {
     #[cfg(target_os = "linux")]
     {
         register_portal_identity().await;
         session_state::start_monitors();
     }
+}
 
-    let config = AgentConfig::load()?;
+async fn run_with_config(
+    config: AgentConfig,
+    on_ready: impl FnOnce() + Send,
+    backend_state_sender: Option<mpsc::UnboundedSender<DesktopBackendState>>,
+    remote_access: watch::Receiver<bool>,
+) -> Result<()> {
     let token = Zeroizing::new(auth::load_token()?);
     auth::validate_token(&token)?;
     let client = ApiClient::new(&config)?;
+    if let Some(sender) = &backend_state_sender {
+        let _ = sender.send(DesktopBackendState::for_stored_credential(
+            BackendConnectionState::Connecting,
+        ));
+    }
     on_ready();
     let signaling_token = Zeroizing::new(token.to_string());
     tokio::try_join!(
-        heartbeat::run(client.clone(), token, config.clone()),
-        signaling::run(client, signaling_token, config)
+        heartbeat::run_with_backend_state(
+            client.clone(),
+            token,
+            config.clone(),
+            backend_state_sender,
+            remote_access.clone()
+        ),
+        signaling::run(client, signaling_token, config, remote_access)
     )?;
     Ok(())
 }

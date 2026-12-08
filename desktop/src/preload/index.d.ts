@@ -23,6 +23,8 @@ interface JRemoteApi {
   getAgentState: () => Promise<AgentProcessState | null>
   startAgent: () => Promise<AgentProcessState | null>
   stopAgent: () => Promise<AgentProcessState | null>
+  enrollAgent: (token: string) => Promise<void>
+  setAgentRemoteAccess: (allowed: boolean) => Promise<AgentProcessState>
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void
   revokePortalAccess: () => Promise<void>
   getUpdateState: () => Promise<UpdateState>

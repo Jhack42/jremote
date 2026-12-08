@@ -560,6 +560,25 @@ function registerIpcHandlers(): void {
     return agentManager.snapshot()
   })
 
+  ipcMain.handle('jremote:agent-enroll', async (event, token: unknown) => {
+    validateIpcSender(event)
+    if (typeof token !== 'string' || token.length === 0 || token.length > 4096) {
+      throw new Error('La credencial inicial del agente no es válida.')
+    }
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    await agentManager.enroll(token)
+  })
+
+  ipcMain.handle('jremote:agent-remote-access-set', async (event, allowed: unknown) => {
+    validateIpcSender(event)
+    if (typeof allowed !== 'boolean') {
+      throw new Error('El permiso de acceso remoto no es válido.')
+    }
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    await agentManager.setRemoteAccessAllowed(allowed)
+    return agentManager.snapshot()
+  })
+
   ipcMain.handle('jremote:portal-revoke', async (event) => {
     validateIpcSender(event)
     if (process.platform !== 'linux') {
@@ -761,6 +780,8 @@ app.whenReady().then(() => {
         ? `bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
         : `resources/bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
     ),
+    backendUrl: __JREMOTE_BACKEND_URL__,
+    developmentMode: __JREMOTE_DEVELOPMENT_MODE__,
     userDataPath: app.getPath('userData'),
     onEvent: (event: AgentEvent) => {
       for (const window of BrowserWindow.getAllWindows()) {
@@ -788,11 +809,16 @@ app.whenReady().then(() => {
   })
 
   app.on('before-quit', (event) => {
-    if (!agentManager || isQuitting) return
+    const manager = agentManager
+    if (!manager || isQuitting) return
     event.preventDefault()
     isQuitting = true
-    void agentManager
-      .stop()
+    void manager
+      .setRemoteAccessAllowed(false)
+      .catch((error: unknown) => {
+        console.error('[JRemote Desktop] No se pudo confirmar la revocación del acceso remoto.', error)
+      })
+      .then(() => manager.stop())
       .catch((error: unknown) => {
         console.error('[JRemote Desktop] No se pudo detener correctamente JRemote Agent.', error)
       })

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { UpdateInstallResult, UpdateState } from '../types'
 import { Icon } from './Icon'
 
@@ -134,7 +134,9 @@ export function UpdateNotification({
         {state.releaseNotes && !confirmation && (
           <div className="update-release-notes">
             <strong>Novedades</strong>
-            <p>{state.releaseNotes}</p>
+            <div className="update-release-notes-content">
+              {renderReleaseNotes(state.releaseNotes)}
+            </div>
           </div>
         )}
 
@@ -239,6 +241,75 @@ export function UpdateNotification({
       </section>
     </div>
   )
+}
+
+function renderReleaseNotes(value: string): ReactNode {
+  const document = new DOMParser().parseFromString(value, 'text/html')
+  const nodes = Array.from(document.body.childNodes)
+
+  if (nodes.every((node) => node.nodeType === Node.TEXT_NODE)) {
+    return <p>{document.body.textContent}</p>
+  }
+
+  const renderNode = (node: ChildNode, key: string): ReactNode => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent
+    if (!(node instanceof HTMLElement)) return null
+
+    const children = Array.from(node.childNodes).map((child, index) =>
+      renderNode(child, `${key}-${index}`)
+    )
+
+    switch (node.tagName.toLowerCase()) {
+      case 'a': {
+        const href = node.getAttribute('href')
+        if (!href) return children
+        try {
+          const url = new URL(href)
+          if (url.protocol !== 'https:' && url.protocol !== 'http:') return children
+          return (
+            <a key={key} href={url.href} rel="noreferrer" target="_blank">
+              {children}
+            </a>
+          )
+        } catch {
+          return children
+        }
+      }
+      case 'p':
+        return <p key={key}>{children}</p>
+      case 'strong':
+      case 'b':
+        return <strong key={key}>{children}</strong>
+      case 'em':
+      case 'i':
+        return <em key={key}>{children}</em>
+      case 'code':
+      case 'tt':
+        return <code key={key}>{children}</code>
+      case 'br':
+        return <br key={key} />
+      case 'ul':
+        return <ul key={key}>{children}</ul>
+      case 'ol':
+        return <ol key={key}>{children}</ol>
+      case 'li':
+        return <li key={key}>{children}</li>
+      case 'blockquote':
+        return <blockquote key={key}>{children}</blockquote>
+      case 'pre':
+        return <pre key={key}>{children}</pre>
+      case 'script':
+      case 'style':
+      case 'iframe':
+      case 'object':
+      case 'svg':
+        return null
+      default:
+        return children
+    }
+  }
+
+  return nodes.map((node, index) => renderNode(node, `release-note-${index}`))
 }
 
 function formatBytes(bytes: number | null): string {

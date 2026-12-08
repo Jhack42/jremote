@@ -2,13 +2,30 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { access, appendFile, mkdir, stat } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { join } from 'node:path'
-import type { AgentEvent, AgentProcessStatus, AgentSystemInfo } from '../renderer/src/types'
+import type {
+  AgentBackendState,
+  AgentAuthenticationStatus,
+  AgentEvent,
+  AgentProcessStatus,
+  AgentSystemInfo,
+  BackendConnectionStatus,
+  DeviceRegistrationStatus,
+  LanDiscoveryStatus
+} from '../renderer/src/types'
 
 const PROTOCOL_VERSION = 1
 const MAX_PROTOCOL_LINE_LENGTH = 1024 * 1024
 const MAX_RESTART_ATTEMPTS = 3
+const MAX_RECENT_DIAGNOSTICS = 10
+const MAX_DIAGNOSTIC_LENGTH = 2000
 
-type AgentCommand = 'status' | 'version' | 'device-info' | 'shutdown'
+type AgentCommand =
+  | 'status'
+  | 'version'
+  | 'device-info'
+  | 'enroll'
+  | 'set-remote-access'
+  | 'shutdown'
 
 interface AgentResponse {
   id: string
@@ -29,7 +46,11 @@ export interface AgentProcessSnapshot {
   protocolVersion: number | null
   deviceInfo: AgentSystemInfo | null
   diagnostic: string | null
+  diagnostics: string[]
+  remoteAccessAllowed: boolean
   error: string | null
+  backendState: AgentBackendState
+  lanDiscoveryStatus: LanDiscoveryStatus
 }
 
 export class ActiveAgentSessionsError extends Error {
@@ -44,12 +65,16 @@ export class ActiveAgentSessionsError extends Error {
 interface AgentProcessManagerOptions {
   executablePath: string
   userDataPath: string
+  backendUrl: string
+  developmentMode: boolean
   onEvent: (event: AgentEvent) => void
 }
 
 export class AgentProcessManager {
   private readonly executablePath: string
   private readonly userDataPath: string
+  private readonly backendUrl: string
+  private readonly developmentMode: boolean
   private readonly onEvent: (event: AgentEvent) => void
   private child: ChildProcessWithoutNullStreams | null = null
   private status: AgentProcessStatus = 'stopped'
@@ -57,7 +82,15 @@ export class AgentProcessManager {
   private protocolVersion: number | null = null
   private deviceInfo: AgentSystemInfo | null = null
   private diagnostic: string | null = null
+  private diagnostics: string[] = []
+  private remoteAccessAllowed = false
   private error: string | null = null
+  private backendState: AgentBackendState = {
+    connection: 'CONNECTING',
+    authentication: 'CHECKING',
+    deviceRegistration: 'UNKNOWN'
+  }
+  private lanDiscoveryStatus: LanDiscoveryStatus = 'CONNECTING'
   private outputBuffer = ''
   private requestSequence = 0
   private readonly pendingRequests = new Map<string, PendingRequest>()
@@ -68,6 +101,8 @@ export class AgentProcessManager {
   constructor(options: AgentProcessManagerOptions) {
     this.executablePath = options.executablePath
     this.userDataPath = options.userDataPath
+    this.backendUrl = options.backendUrl
+    this.developmentMode = options.developmentMode
     this.onEvent = options.onEvent
   }
 
@@ -82,7 +117,11 @@ export class AgentProcessManager {
       protocolVersion: this.protocolVersion,
       deviceInfo: this.deviceInfo,
       diagnostic: this.diagnostic,
-      error: this.error
+      diagnostics: [...this.diagnostics],
+      remoteAccessAllowed: this.remoteAccessAllowed,
+      error: this.error,
+      backendState: this.backendState,
+      lanDiscoveryStatus: this.lanDiscoveryStatus
     }
   }
 
@@ -95,12 +134,24 @@ export class AgentProcessManager {
     this.stopping = false
     await this.verifyExecutable()
 
+    this.backendState = {
+      connection: 'CONNECTING',
+      authentication: 'CHECKING',
+      deviceRegistration: 'UNKNOWN'
+    }
+    this.lanDiscoveryStatus = 'CONNECTING'
     this.status = 'starting'
     this.error = null
+    this.remoteAccessAllowed = false
     this.publish({ type: 'status', status: this.status })
     const child = spawn(this.executablePath, ['desktop'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      windowsHide: true
+      windowsHide: true,
+      env: {
+        ...process.env,
+        JREMOTE_BACKEND_URL: this.backendUrl,
+        JREMOTE_DEVELOPMENT_MODE: this.developmentMode ? 'true' : 'false'
+      }
     })
     this.child = child
     this.outputBuffer = ''
@@ -128,6 +179,74 @@ export class AgentProcessManager {
     })
   }
 
+  async enroll(token: string): Promise<void> {
+    await this.start()
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para vincularse.')
+    }
+    await this.request(child, 'enroll', { token, timeoutMs: 20_000 })
+  }
+
+  async setRemoteAccessAllowed(allowed: boolean): Promise<void> {
+    if (allowed && this.backendState.authentication !== 'REGISTERED') {
+      throw new Error('Vincula el agente antes de autorizar el acceso remoto a este equipo.')
+    }
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      if (!allowed) {
+        this.remoteAccessAllowed = false
+        return
+      }
+      throw new Error('JRemote Agent no está disponible para autorizar el acceso remoto.')
+    }
+    if (allowed && this.remoteAccessAllowed) return
+
+    try {
+      await this.request(child, 'set-remote-access', { remoteAccessAllowed: allowed })
+      this.remoteAccessAllowed = allowed
+    } catch (cause) {
+      this.remoteAccessAllowed = false
+      if (allowed) {
+        try {
+          await this.request(child, 'set-remote-access', { remoteAccessAllowed: false })
+        } catch (revokeCause) {
+          try {
+            await this.stop()
+          } catch (stopCause) {
+            const detail = stopCause instanceof Error ? stopCause.message : String(stopCause)
+            throw new Error(
+              `No se pudo confirmar ni la autorización ni la revocación del acceso remoto, y tampoco se pudo detener el agente: ${detail}`,
+              { cause: stopCause }
+            )
+          }
+          const grantDetail = cause instanceof Error ? cause.message : String(cause)
+          const revokeDetail =
+            revokeCause instanceof Error ? revokeCause.message : String(revokeCause)
+          throw new Error(
+            `No se pudo confirmar la autorización ni su revocación; se detuvo el agente. Autorización: ${grantDetail}. Revocación: ${revokeDetail}`,
+            { cause: revokeCause }
+          )
+        }
+        throw cause
+      }
+      try {
+        await this.stop()
+      } catch (stopCause) {
+        const detail = stopCause instanceof Error ? stopCause.message : String(stopCause)
+        throw new Error(
+          `No se pudo revocar el permiso remoto y tampoco se pudo detener el agente: ${detail}`,
+          { cause: stopCause }
+        )
+      }
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      throw new Error(
+        `No se pudo confirmar la revocación del permiso remoto; se detuvo el agente: ${detail}`,
+        { cause }
+      )
+    }
+  }
+
   async stop(): Promise<void> {
     this.stopping = true
     if (this.restartTimer) {
@@ -140,7 +259,6 @@ export class AgentProcessManager {
       this.publish({ type: 'status', status: this.status })
       return
     }
-
     this.status = 'stopping'
     this.publish({ type: 'status', status: this.status })
     await new Promise<void>((resolve, reject) => {
@@ -281,21 +399,32 @@ export class AgentProcessManager {
   private request(
     child: ChildProcessWithoutNullStreams,
     command: AgentCommand,
-    options?: { allowActiveSessions: boolean }
+    options?: {
+      allowActiveSessions?: boolean
+      remoteAccessAllowed?: boolean
+      token?: string
+      timeoutMs?: number
+    }
   ): Promise<AgentResponse> {
     const id = `desktop-${++this.requestSequence}`
     return new Promise<AgentResponse>((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(id)
         reject(new Error(`El agente no respondió al comando ${command}.`))
-      }, 5000)
+      }, options?.timeoutMs ?? 5000)
       this.pendingRequests.set(id, { resolve, reject, timeout })
       child.stdin.write(
         `${JSON.stringify({
           type: 'request',
           id,
           command,
-          ...(options ? { allowActiveSessions: options.allowActiveSessions } : {})
+          ...(options?.allowActiveSessions !== undefined
+            ? { allowActiveSessions: options.allowActiveSessions }
+            : {}),
+          ...(options?.remoteAccessAllowed !== undefined
+            ? { remoteAccessAllowed: options.remoteAccessAllowed }
+            : {}),
+          ...(options?.token ? { token: options.token } : {})
         })}\n`,
         (cause) => {
           if (!cause) return
@@ -376,12 +505,38 @@ export class AgentProcessManager {
       this.reportProtocolError(`El agente emitió un evento desconocido: ${record.event}.`)
       return
     }
-    const event: AgentEvent = {
+    let event: AgentEvent = {
       type: record.event,
       ...(isAgentProcessStatus(record.status) ? { status: record.status } : {}),
       ...(typeof record.message === 'string' ? { message: record.message } : {}),
       ...(typeof record.timestamp === 'string' ? { timestamp: record.timestamp } : {}),
       ...(asRecord(record.data) ? { data: asRecord(record.data)! } : {})
+    }
+    if (event.type === 'backend-state') {
+      const state = parseAgentBackendState(event.data)
+      if (!state) {
+        this.reportProtocolError('El agente emitió un estado del backend no válido.')
+        return
+      }
+      this.backendState = state
+      event = { ...event, backendState: state }
+      if (state.authentication !== 'REGISTERED' && this.remoteAccessAllowed) {
+        void this.setRemoteAccessAllowed(false).catch((cause: unknown) => {
+          const detail = cause instanceof Error ? cause.message : String(cause)
+          const message = `No se pudo revocar el acceso remoto tras perder la autenticación del agente: ${detail}`
+          this.error = message
+          this.record('error', message)
+          this.publish({ type: 'error', message })
+        })
+      }
+    } else if (event.type === 'lan-status') {
+      const status = asRecord(event.data)?.status
+      if (!isLanDiscoveryStatus(status)) {
+        this.reportProtocolError('El agente emitió un estado de descubrimiento LAN no válido.')
+        return
+      }
+      this.lanDiscoveryStatus = status
+      event = { ...event, lanDiscoveryStatus: status }
     }
     if (event.type === 'status' && event.status) {
       this.status = event.status
@@ -392,6 +547,7 @@ export class AgentProcessManager {
     if (event.type === 'error' && event.message) this.error = event.message
     if (event.type === 'diagnostic' && event.message) {
       this.diagnostic = event.message
+      this.rememberDiagnostic(event.message)
       this.record('info', event.message)
     }
     this.publish(event)
@@ -402,6 +558,7 @@ export class AgentProcessManager {
     for (const line of lines) {
       if (!line.trim()) continue
       this.diagnostic = line
+      this.rememberDiagnostic(line)
       this.record('info', line)
       this.publish({
         type: 'diagnostic',
@@ -409,6 +566,14 @@ export class AgentProcessManager {
         data: { source: 'stderr' }
       })
     }
+  }
+
+  private rememberDiagnostic(message: string): void {
+    const detail =
+      message.length > MAX_DIAGNOSTIC_LENGTH
+        ? `${message.slice(0, MAX_DIAGNOSTIC_LENGTH)}… (detalle truncado)`
+        : message
+    this.diagnostics = [...this.diagnostics.slice(-(MAX_RECENT_DIAGNOSTICS - 1)), detail]
   }
 
   private reportProtocolError(message: string): void {
@@ -425,6 +590,12 @@ export class AgentProcessManager {
     if (this.child !== child) return
     this.child = null
     this.rejectPendingRequests(new Error('El agente terminó antes de responder.'))
+    this.backendState = {
+      ...this.backendState,
+      connection: 'OFFLINE'
+    }
+    this.remoteAccessAllowed = false
+    this.lanDiscoveryStatus = 'OFFLINE'
     const wasStopping = this.stopping
     this.stopping = false
     if (wasStopping) {
@@ -515,8 +686,53 @@ function isAgentEventType(value: string): value is AgentEvent['type'] {
     'connection',
     'capture',
     'diagnostic',
-    'error'
+    'error',
+    'backend-state',
+    'lan-status'
   ].includes(value)
+}
+
+function parseAgentBackendState(value: unknown): AgentBackendState | null {
+  const record = asRecord(value)
+  if (
+    !record ||
+    !isBackendConnectionStatus(record.connection) ||
+    !isAgentAuthenticationStatus(record.authentication) ||
+    !isDeviceRegistrationStatus(record.deviceRegistration)
+  ) {
+    return null
+  }
+  return {
+    connection: record.connection,
+    authentication: record.authentication,
+    deviceRegistration: record.deviceRegistration
+  }
+}
+
+function isBackendConnectionStatus(value: unknown): value is BackendConnectionStatus {
+  return (
+    value === 'ONLINE' ||
+    value === 'CONNECTING' ||
+    value === 'OFFLINE' ||
+    value === 'SERVER_ERROR'
+  )
+}
+
+function isAgentAuthenticationStatus(value: unknown): value is AgentAuthenticationStatus {
+  return (
+    value === 'CHECKING' ||
+    value === 'REGISTERED' ||
+    value === 'ENROLLMENT_REQUIRED' ||
+    value === 'AUTHENTICATION_REQUIRED'
+  )
+}
+
+function isDeviceRegistrationStatus(value: unknown): value is DeviceRegistrationStatus {
+  return value === 'UNKNOWN' || value === 'REGISTERED' || value === 'NOT_REGISTERED'
+}
+
+function isLanDiscoveryStatus(value: unknown): value is LanDiscoveryStatus {
+  return value === 'CONNECTING' || value === 'ONLINE' || value === 'OFFLINE'
 }
 
 function isAgentProcessStatus(value: unknown): value is AgentProcessStatus {

@@ -83,3 +83,27 @@ async fn serializes_busy_when_the_agent_is_working() {
         .await
         .unwrap();
 }
+
+#[tokio::test]
+async fn serializes_offline_when_remote_access_is_revoked() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/jremote/agent/heartbeat"))
+        .and(body_json(json!({ "status": "OFFLINE" })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "success": true,
+            "devicePublicId": "f991ba5e-2a56-4ca7-bc52-bf4ea769c756",
+            "status": "OFFLINE",
+            "lastSeenAt": "2026-12-04T20:00:00Z"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let config = AgentConfig::new(&server.uri()).unwrap();
+    let client = ApiClient::new(&config).unwrap();
+    client
+        .heartbeat(TEST_TOKEN, HeartbeatStatus::Offline)
+        .await
+        .unwrap();
+}

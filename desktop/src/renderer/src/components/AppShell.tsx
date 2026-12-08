@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { PageId } from '../types'
+import type { AgentProcessState, DesktopBackendStatus, PageId } from '../types'
 import { Icon, type IconName } from './Icon'
 import { BackendOfflineBanner } from './BackendOfflineBanner'
 
@@ -21,28 +21,38 @@ const titles: Record<PageId, string> = {
 }
 
 interface AppShellProps {
+  appVersion: string | null
   activePage: PageId
   onNavigate: (page: PageId) => void
   onToggleTheme: () => void
   theme: 'dark' | 'light' | 'system'
   user: { name: string; email: string } | null
   backendAvailable: boolean
+  backendStatus: DesktopBackendStatus
   backendError: string | null
+  agentState: AgentProcessState | null
+  remoteAccessAllowed: boolean
   onSignIn: () => void
   onSignOut: () => void
+  onRequestRemoteAccess: () => void
   children: ReactNode
 }
 
 export function AppShell({
+  appVersion,
   activePage,
   onNavigate,
   onToggleTheme,
   theme,
   user,
   backendAvailable,
+  backendStatus,
   backendError,
+  agentState,
+  remoteAccessAllowed,
   onSignIn,
   onSignOut,
+  onRequestRemoteAccess,
   children
 }: AppShellProps): React.JSX.Element {
   return (
@@ -73,10 +83,40 @@ export function AppShell({
           ))}
         </nav>
         <div className="sidebar-spacer" />
-        <div className="service-status">
-          <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
-          <span>{backendAvailable ? 'Backend conectado' : 'Backend no disponible'}</span>
-        </div>
+        <section className="connection-status-panel" aria-label="Estado de conexiones">
+          <strong>ESTADO DEL SISTEMA</strong>
+          <StatusRow label="Desktop" value="Funcionando" tone="success" />
+          <StatusRow
+            label="Rust Agent"
+            value={agentProcessLabel(agentState?.status)}
+            tone={agentState?.status === 'running' ? 'success' : 'muted'}
+          />
+          <StatusRow
+            label="Backend Desktop"
+            value={desktopBackendLabel(backendStatus)}
+            tone={desktopBackendTone(backendStatus)}
+          />
+          <StatusRow
+            label="Backend Agent"
+            value={agentConnectionLabel(agentState?.backendState.connection)}
+            tone={agentState?.backendState.connection === 'ONLINE' ? 'success' : 'muted'}
+          />
+          <StatusRow
+            label="Autenticación Agent"
+            value={agentAuthenticationLabel(agentState?.backendState.authentication)}
+            tone={agentState?.backendState.authentication === 'REGISTERED' ? 'success' : 'warning'}
+          />
+          <StatusRow
+            label="Dispositivo"
+            value={deviceRegistrationLabel(agentState?.backendState.deviceRegistration)}
+            tone={agentState?.backendState.deviceRegistration === 'REGISTERED' ? 'success' : 'muted'}
+          />
+          <StatusRow
+            label="Descubrimiento LAN"
+            value={lanDiscoveryLabel(agentState?.lanDiscoveryStatus)}
+            tone={agentState?.lanDiscoveryStatus === 'ONLINE' ? 'success' : 'muted'}
+          />
+        </section>
         <button
           className={`nav-item ${activePage === 'settings' ? 'active' : ''}`}
           onClick={() => onNavigate('settings')}
@@ -112,7 +152,7 @@ export function AppShell({
           )}
         </div>
         <div className="sidebar-version">
-          JRemote <span>v1.0.0</span>
+          JRemote <span>{appVersion ? `v${appVersion}` : 'Cargando…'}</span>
         </div>
       </aside>
       <main className="main-panel">
@@ -124,9 +164,25 @@ export function AppShell({
           </div>
           <div className="topbar-actions">
             <span className="demo-mode">
-              <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
-              {backendAvailable ? 'Backend conectado' : 'Modo sin backend'}
+              <span className={`status-dot ${desktopBackendTone(backendStatus)}`} />
+              {desktopBackendLabel(backendStatus)}
             </span>
+            <button
+              className={`icon-button remote-access-key ${remoteAccessAllowed ? 'allowed' : 'locked'}`}
+              onClick={onRequestRemoteAccess}
+              title={
+                remoteAccessAllowed
+                  ? 'Acceso remoto autorizado durante esta sesión'
+                  : 'Acceso remoto no autorizado; solicitar permiso'
+              }
+              aria-label={
+                remoteAccessAllowed
+                  ? 'Acceso remoto autorizado; administrar permiso'
+                  : 'Acceso remoto no autorizado; solicitar permiso'
+              }
+            >
+              <Icon name="key" size={17} />
+            </button>
             {!user && (
               <button className="button button-secondary topbar-login" onClick={onSignIn}>
                 Iniciar sesión
@@ -145,4 +201,128 @@ export function AppShell({
       </main>
     </div>
   )
+}
+
+function StatusRow({
+  label,
+  value,
+  tone
+}: {
+  label: string
+  value: string
+  tone: 'success' | 'warning' | 'muted'
+}): React.JSX.Element {
+  return (
+    <div className="connection-status-row">
+      <span>{label}</span>
+      <span>
+        <span className={`status-dot ${tone}`} />
+        {value}
+      </span>
+    </div>
+  )
+}
+
+function agentProcessLabel(status: AgentProcessState['status'] | undefined): string {
+  switch (status) {
+    case 'running':
+      return 'Ejecutándose'
+    case 'starting':
+      return 'Iniciando'
+    case 'stopping':
+      return 'Deteniéndose'
+    case 'stopped':
+      return 'Detenido'
+    case 'unavailable':
+      return 'No disponible'
+    case 'incompatible':
+      return 'Incompatible'
+    case 'error':
+      return 'Error'
+    default:
+      return 'Comprobando'
+  }
+}
+
+function desktopBackendLabel(status: DesktopBackendStatus): string {
+  switch (status) {
+    case 'ONLINE':
+      return 'Conectado'
+    case 'CONNECTING':
+      return 'Conectando'
+    case 'OFFLINE':
+      return 'Sin conexión'
+    case 'AUTHENTICATION_REQUIRED':
+      return 'Autenticación requerida'
+    case 'SERVER_ERROR':
+      return 'Error del servidor'
+  }
+}
+
+function desktopBackendTone(status: DesktopBackendStatus): 'success' | 'warning' | 'muted' {
+  if (status === 'ONLINE') return 'success'
+  if (status === 'AUTHENTICATION_REQUIRED' || status === 'SERVER_ERROR') return 'warning'
+  return 'muted'
+}
+
+function agentConnectionLabel(
+  status: AgentProcessState['backendState']['connection'] | undefined
+): string {
+  switch (status) {
+    case 'ONLINE':
+      return 'Conectado'
+    case 'CONNECTING':
+      return 'Conectando'
+    case 'OFFLINE':
+      return 'Sin conexión'
+    case 'SERVER_ERROR':
+      return 'Error del servidor'
+    default:
+      return 'Desconocido'
+  }
+}
+
+function agentAuthenticationLabel(
+  status: AgentProcessState['backendState']['authentication'] | undefined
+): string {
+  switch (status) {
+    case 'REGISTERED':
+      return 'Registrado'
+    case 'ENROLLMENT_REQUIRED':
+      return 'Enrolamiento requerido'
+    case 'AUTHENTICATION_REQUIRED':
+      return 'Autenticación requerida'
+    case 'CHECKING':
+    default:
+      return 'Comprobando'
+  }
+}
+
+function deviceRegistrationLabel(
+  status: AgentProcessState['backendState']['deviceRegistration'] | undefined
+): string {
+  switch (status) {
+    case 'REGISTERED':
+      return 'Registrado'
+    case 'NOT_REGISTERED':
+      return 'No registrado'
+    case 'UNKNOWN':
+    default:
+      return 'Sin confirmar'
+  }
+}
+
+function lanDiscoveryLabel(
+  status: AgentProcessState['lanDiscoveryStatus'] | undefined
+): string {
+  switch (status) {
+    case 'ONLINE':
+      return 'Activo'
+    case 'CONNECTING':
+      return 'Iniciando'
+    case 'OFFLINE':
+      return 'No disponible'
+    default:
+      return 'Comprobando'
+  }
 }

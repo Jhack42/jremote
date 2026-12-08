@@ -1,5 +1,11 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentEvent, UpdateInstallResult, UpdateState, User } from '../renderer/src/types'
+import type {
+  AgentEvent,
+  AgentProcessState,
+  UpdateInstallResult,
+  UpdateState,
+  User
+} from '../renderer/src/types'
 
 const jremote = {
   loadAuthSession: () => ipcRenderer.invoke('jremote:auth-session-load'),
@@ -10,6 +16,10 @@ const jremote = {
   getAgentState: () => ipcRenderer.invoke('jremote:agent-state'),
   startAgent: () => ipcRenderer.invoke('jremote:agent-start'),
   stopAgent: () => ipcRenderer.invoke('jremote:agent-stop'),
+  enrollAgent: (token: string): Promise<void> =>
+    ipcRenderer.invoke('jremote:agent-enroll', token),
+  setAgentRemoteAccess: (allowed: boolean): Promise<AgentProcessState> =>
+    ipcRenderer.invoke('jremote:agent-remote-access-set', allowed),
   onAgentEvent: (listener: (event: AgentEvent) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, value: unknown): void => {
       if (!isAgentEvent(value)) return
@@ -52,7 +62,9 @@ function isAgentEvent(value: unknown): value is AgentEvent {
       'connection',
       'capture',
       'diagnostic',
-      'error'
+      'error',
+      'backend-state',
+      'lan-status'
     ].includes(event.type) &&
     (event.status === undefined || typeof event.status === 'string') &&
     (event.message === undefined || typeof event.message === 'string') &&

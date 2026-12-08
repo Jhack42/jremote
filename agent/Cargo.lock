@@ -1889,6 +1889,7 @@ dependencies = [
  "image",
  "keyring",
  "pipewire",
+ "rand 0.10.4",
  "reqwest",
  "ring",
  "rpassword",

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   Connection,
   Device,
+  DesktopBackendStatus,
+  AgentProcessState,
   LanDevice,
   LocalDeviceInfo,
   PageId,
@@ -14,6 +16,7 @@ import { AppShell } from './components/AppShell'
 import { ConnectDialog } from './components/ConnectDialog'
 import { DeviceRegistrationDialog } from './components/DeviceRegistrationDialog'
 import { Icon } from './components/Icon'
+import { RemoteAccessDialog } from './components/RemoteAccessDialog'
 import { connectionService } from './services'
 import { SignInPage } from './pages/SignInPage'
 import { SystemService } from './services/systemService'
@@ -28,10 +31,12 @@ import {
   authService,
   ApiError,
   devicesService,
+  getConfiguredBackendOrigin,
   type DeviceRegistration,
   type DeviceRegistrationRequest
 } from './services/backendApi'
 import { BackendOfflineBanner } from './components/BackendOfflineBanner'
+import { InsecureHttpWarning } from './components/InsecureHttpWarning'
 import { UpdateNotification } from './components/UpdateNotification'
 
 type Theme = 'dark' | 'light' | 'system'
@@ -40,9 +45,40 @@ interface Toast {
   type: 'success' | 'error' | 'info'
 }
 
+function desktopBackendStatusFromError(error: unknown): DesktopBackendStatus {
+  if (!(error instanceof ApiError)) return 'SERVER_ERROR'
+  if (error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT') return 'OFFLINE'
+  if (error.status === 401) return 'AUTHENTICATION_REQUIRED'
+  if (error.status !== undefined && error.status >= 500) return 'SERVER_ERROR'
+  return 'ONLINE'
+}
+
 function readTheme(): Theme {
   const saved = window.localStorage.getItem('jremote-theme')
   return saved === 'light' || saved === 'system' ? saved : 'dark'
+}
+
+function deviceAuthorizationPromptKey(installationId: string): string {
+  return `jremote-device-authorization-deferred:${installationId}`
+}
+
+function agentDiagnosticExplanation(agentState: AgentProcessState | null): string {
+  switch (agentState?.backendState.authentication) {
+    case 'ENROLLMENT_REQUIRED':
+      return 'El agente Rust no tiene una credencial guardada para este backend. El estado ONLINE del backend solo confirma que Desktop puede acceder a la API; el agente aún debe vincularse. Autoriza o vuelve a vincular este equipo desde JRemote Desktop.'
+    case 'AUTHENTICATION_REQUIRED':
+      return 'El backend rechazó la credencial del agente. Vuelve a autorizar o vincular este equipo desde JRemote Desktop.'
+    case 'REGISTERED':
+      if (agentState.backendState.connection === 'OFFLINE') {
+        return 'El agente tiene una credencial, pero no logra comunicarse con el backend. Comprueba que la dirección configurada sea accesible desde este PC y que el firewall o la red no bloqueen la conexión.'
+      }
+      if (agentState.backendState.connection === 'SERVER_ERROR') {
+        return 'El agente tiene credencial, pero el backend respondió con un error temporal o de servidor. Revisa el servicio backend y sus registros.'
+      }
+      return 'El agente tiene credencial registrada. Revisa los diagnósticos recientes por si hay un error intermitente.'
+    default:
+      return 'El agente todavía está comprobando la conexión y la autorización con el backend.'
+  }
 }
 
 function App(): React.JSX.Element {
@@ -51,6 +87,7 @@ function App(): React.JSX.Element {
   const [devices, setDevices] = useState<Device[]>([])
   const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
   const [localDevice, setLocalDevice] = useState<LocalDeviceInfo | null>(null)
+  const [agentState, setAgentState] = useState<AgentProcessState | null>(null)
   const [loadingDevices, setLoadingDevices] = useState(true)
   const [lookingUp, setLookingUp] = useState(false)
   const [authDevice, setAuthDevice] = useState<Device | null>(null)
@@ -58,15 +95,21 @@ function App(): React.JSX.Element {
   const [connectionBusy, setConnectionBusy] = useState(false)
   const [deviceRegistrationOpen, setDeviceRegistrationOpen] = useState(false)
   const [deviceRegistration, setDeviceRegistration] = useState<DeviceRegistration | null>(null)
+  const [deviceEnrollmentComplete, setDeviceEnrollmentComplete] = useState(false)
   const [deviceRegistrationBusy, setDeviceRegistrationBusy] = useState(false)
   const [deviceRegistrationError, setDeviceRegistrationError] = useState<string | null>(null)
+  const [remoteAccessDialogOpen, setRemoteAccessDialogOpen] = useState(false)
+  const [remoteAccessBusy, setRemoteAccessBusy] = useState(false)
+  const [remoteAccessError, setRemoteAccessError] = useState<string | null>(null)
   const [session, setSession] = useState<RemoteSession | null>(null)
   const [account, setAccount] = useState<User | null>(null)
   const [authReady, setAuthReady] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [authBusy, setAuthBusy] = useState(false)
   const [signInOpen, setSignInOpen] = useState(false)
-  const [backendAvailable, setBackendAvailable] = useState(false)
+  const [backendStatus, setBackendStatus] = useState<DesktopBackendStatus>('CONNECTING')
+  const backendAvailable =
+    backendStatus === 'ONLINE' || backendStatus === 'AUTHENTICATION_REQUIRED'
   const [backendError, setBackendError] = useState<string | null>(null)
   const [confirmDisconnect, setConfirmDisconnect] = useState(true)
   const [recent, setRecent] = useState<Connection[]>([])
@@ -78,6 +121,8 @@ function App(): React.JSX.Element {
   const authRevisionRef = useRef(0)
   const authInitializationRef = useRef<Promise<void> | null>(null)
   const deviceRegistrationRequestRef = useRef(false)
+  const authorizationPromptHandledForRef = useRef<string | null>(null)
+  const remoteAccessPromptHandledForRef = useRef<string | null>(null)
   const dismissedUpdateVersionRef = useRef<string | null>(null)
 
   const notify = useCallback((message: string, type: Toast['type'] = 'info'): void => {
@@ -86,6 +131,10 @@ function App(): React.JSX.Element {
   const updateAccount = useCallback((user: User | null): void => {
     accountRef.current = user
     setAccount(user)
+  }, [])
+  const setAgentRemoteAccess = useCallback(async (allowed: boolean): Promise<void> => {
+    if (!window.jremote) throw new Error('El agente de escritorio no está disponible.')
+    setAgentState(await window.jremote.setAgentRemoteAccess(allowed))
   }, [])
   const reportRemoteError = useCallback(
     (message: string): void => notify(message, 'error'),
@@ -161,9 +210,23 @@ function App(): React.JSX.Element {
         }
       }
     }
+    const refreshAgentState = async (): Promise<void> => {
+      try {
+        const state = await window.jremote?.getAgentState()
+        if (active && state) setAgentState(state)
+      } catch (error) {
+        if (active) {
+          notify(
+            error instanceof Error ? error.message : 'No se pudo consultar el estado del agente.',
+            'error'
+          )
+        }
+      }
+    }
 
     const unsubscribe = window.jremote?.onAgentEvent((event) => {
       void refreshLocalDevice()
+      void refreshAgentState()
       if (event.type === 'error' && event.message) notify(event.message, 'error')
       const lanDevice = event.data
       if (event.type === 'lan-device' && lanDevice?.status === 'removed') {
@@ -179,6 +242,7 @@ function App(): React.JSX.Element {
       }
     })
     void refreshLocalDevice()
+    void refreshAgentState()
     return () => {
       active = false
       unsubscribe?.()
@@ -217,7 +281,7 @@ function App(): React.JSX.Element {
             const user = await authService.exchangeGoogleCode(oauthCode)
             updateAccount(user)
             setSignInOpen(false)
-            setBackendAvailable(true)
+            setBackendStatus('ONLINE')
             setBackendError(null)
             try {
               await authService.persistSession(user)
@@ -230,7 +294,7 @@ function App(): React.JSX.Element {
               )
             }
           } catch (error) {
-            setBackendAvailable(false)
+            setBackendStatus(desktopBackendStatusFromError(error))
             setBackendError(
               error instanceof Error ? error.message : 'No se pudo contactar con JRemote.'
             )
@@ -262,6 +326,14 @@ function App(): React.JSX.Element {
   useEffect(() => {
     const handleSessionExpired = (): void => {
       authRevisionRef.current += 1
+      void setAgentRemoteAccess(false).catch((error: unknown) => {
+        notify(
+          error instanceof Error
+            ? `No se pudo revocar el acceso remoto: ${error.message}`
+            : 'No se pudo revocar el acceso remoto.',
+          'error'
+        )
+      })
       updateAccount(null)
       setDeviceRegistrationOpen(false)
       setDeviceRegistration(null)
@@ -278,7 +350,7 @@ function App(): React.JSX.Element {
     }
     window.addEventListener('jremote:session-expired', handleSessionExpired)
     return () => window.removeEventListener('jremote:session-expired', handleSessionExpired)
-  }, [notify, updateAccount])
+  }, [notify, setAgentRemoteAccess, updateAccount])
 
   useEffect(() => {
     if (!authReady) return
@@ -289,7 +361,7 @@ function App(): React.JSX.Element {
       try {
         const user = await authService.getCurrentUser()
         if (!active || authRevision !== authRevisionRef.current) return
-        setBackendAvailable(true)
+        setBackendStatus('ONLINE')
         setBackendError(null)
         if (user) {
           const previousUser = accountRef.current
@@ -336,7 +408,7 @@ function App(): React.JSX.Element {
         }
       } catch (error) {
         if (active) {
-          setBackendAvailable(false)
+          setBackendStatus(desktopBackendStatusFromError(error))
           setBackendError(
             error instanceof Error ? error.message : 'No se pudo validar la sesión con JRemote.'
           )
@@ -366,15 +438,12 @@ function App(): React.JSX.Element {
         if (active) {
           setDevices(deviceList)
           setLocalDevice(systemInfo)
-          setBackendAvailable(true)
+          setBackendStatus('ONLINE')
         }
       } catch (error) {
         if (active) {
-          if (
-            error instanceof ApiError &&
-            ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
-          ) {
-            setBackendAvailable(false)
+          if (error instanceof ApiError) {
+            setBackendStatus(desktopBackendStatusFromError(error))
             setBackendError(
               error instanceof Error ? error.message : 'No se pudieron cargar los dispositivos.'
             )
@@ -393,6 +462,124 @@ function App(): React.JSX.Element {
       active = false
     }
   }, [account, backendAvailable, notify])
+
+  useEffect(() => {
+    const installationId = localDevice?.id
+    const authentication = agentState?.backendState.authentication
+    if (installationId && authentication === 'REGISTERED') {
+      authorizationPromptHandledForRef.current = null
+      try {
+        window.localStorage.removeItem(deviceAuthorizationPromptKey(installationId))
+      } catch (error) {
+        notify(
+          error instanceof Error
+            ? `No se pudo actualizar el estado de autorización local: ${error.message}`
+            : 'No se pudo actualizar el estado de autorización local.',
+          'error'
+        )
+      }
+      return
+    }
+
+    if (
+      !authReady ||
+      !account ||
+      !backendAvailable ||
+      !installationId ||
+      (authentication !== 'ENROLLMENT_REQUIRED' && authentication !== 'AUTHENTICATION_REQUIRED') ||
+      deviceRegistrationOpen ||
+      deviceRegistrationRequestRef.current
+    ) {
+      return
+    }
+
+    if (authorizationPromptHandledForRef.current === installationId) return
+    try {
+      if (window.localStorage.getItem(deviceAuthorizationPromptKey(installationId)) === 'true') {
+        authorizationPromptHandledForRef.current = installationId
+        return
+      }
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `No se pudo consultar si la autorización se pospuso: ${error.message}`
+          : 'No se pudo consultar si la autorización se pospuso.',
+        'error'
+      )
+    }
+
+    setDeviceRegistration(null)
+    setDeviceEnrollmentComplete(false)
+    setDeviceRegistrationError(null)
+    setDeviceRegistrationOpen(true)
+  }, [
+    account,
+    agentState?.backendState.authentication,
+    authReady,
+    backendAvailable,
+    deviceRegistrationOpen,
+    notify,
+    localDevice?.id
+  ])
+
+  useEffect(() => {
+    if (
+      account &&
+      backendStatus === 'ONLINE' &&
+      agentState?.backendState.authentication === 'REGISTERED'
+    ) {
+      return
+    }
+    if (!account) {
+      remoteAccessPromptHandledForRef.current = null
+      setRemoteAccessDialogOpen(false)
+    }
+    if (!agentState?.remoteAccessAllowed) return
+    void setAgentRemoteAccess(false).catch((error: unknown) => {
+      notify(
+        error instanceof Error
+          ? `No se pudo revocar el acceso remoto: ${error.message}`
+          : 'No se pudo revocar el acceso remoto.',
+        'error'
+      )
+    })
+  }, [
+    account,
+    agentState?.backendState.authentication,
+    agentState?.remoteAccessAllowed,
+    backendStatus,
+    notify,
+    setAgentRemoteAccess
+  ])
+
+  useEffect(() => {
+    const accountId = account?.email.toLowerCase()
+    if (
+      !authReady ||
+      !accountId ||
+      backendStatus !== 'ONLINE' ||
+      agentState?.status !== 'running' ||
+      agentState.backendState.authentication !== 'REGISTERED' ||
+      agentState.remoteAccessAllowed ||
+      deviceRegistrationOpen ||
+      remoteAccessDialogOpen
+    ) {
+      return
+    }
+    if (remoteAccessPromptHandledForRef.current === accountId) return
+    remoteAccessPromptHandledForRef.current = accountId
+    setRemoteAccessError(null)
+    setRemoteAccessDialogOpen(true)
+  }, [
+    account?.email,
+    agentState?.backendState.authentication,
+    agentState?.remoteAccessAllowed,
+    agentState?.status,
+    authReady,
+    backendStatus,
+    deviceRegistrationOpen,
+    remoteAccessDialogOpen
+  ])
 
   useEffect(() => {
     if (!toast) return
@@ -511,7 +698,7 @@ function App(): React.JSX.Element {
       const user = await authService.signIn(email, password)
       updateAccount(user)
       setSignInOpen(false)
-      setBackendAvailable(true)
+      setBackendStatus('ONLINE')
       setBackendError(null)
       setAuthError(null)
       try {
@@ -525,8 +712,8 @@ function App(): React.JSX.Element {
         )
       }
     } catch (error) {
-      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
-        setBackendAvailable(false)
+      if (error instanceof ApiError) {
+        setBackendStatus(desktopBackendStatusFromError(error))
         setBackendError(error.message)
       }
       setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar sesión.')
@@ -542,8 +729,8 @@ function App(): React.JSX.Element {
       const redirectUrl = await authService.getGoogleAuthorizationUrl()
       window.open(redirectUrl, '_blank', 'noopener,noreferrer')
     } catch (error) {
-      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
-        setBackendAvailable(false)
+      if (error instanceof ApiError) {
+        setBackendStatus(desktopBackendStatusFromError(error))
         setBackendError(error.message)
       }
       setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar sesión con Google.')
@@ -554,6 +741,16 @@ function App(): React.JSX.Element {
 
   const signOut = async (): Promise<void> => {
     authRevisionRef.current += 1
+    try {
+      await setAgentRemoteAccess(false)
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `La sesión se cerrará, pero ocurrió un problema al revocar el acceso: ${error.message}`
+          : 'La sesión se cerrará, pero ocurrió un problema al revocar el acceso.',
+        'error'
+      )
+    }
     try {
       await authService.signOut()
     } catch (error) {
@@ -568,6 +765,61 @@ function App(): React.JSX.Element {
       setDeviceRegistrationError(null)
       setSession(null)
       setDevices([])
+      setRemoteAccessDialogOpen(false)
+    }
+  }
+
+  const requestRemoteAccess = (): void => {
+    if (!account) {
+      setSignInOpen(true)
+      return
+    }
+    if (agentState?.backendState.authentication !== 'REGISTERED') {
+      openDeviceRegistration()
+      return
+    }
+    if (!agentState.remoteAccessAllowed && backendStatus !== 'ONLINE') {
+      notify('Conéctate al backend para solicitar acceso remoto.', 'error')
+      return
+    }
+    setRemoteAccessError(null)
+    setRemoteAccessDialogOpen(true)
+  }
+
+  const grantRemoteAccess = async (): Promise<void> => {
+    if (remoteAccessBusy) return
+    setRemoteAccessBusy(true)
+    setRemoteAccessError(null)
+    try {
+      if (!account || backendStatus !== 'ONLINE') {
+        throw new Error('Inicia sesión y conéctate al backend para autorizar este equipo.')
+      }
+      await setAgentRemoteAccess(true)
+      setRemoteAccessDialogOpen(false)
+      notify('Acceso remoto autorizado hasta que cierres sesión en JRemote.', 'success')
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'No se pudo autorizar el acceso remoto.'
+      setRemoteAccessError(message)
+    } finally {
+      setRemoteAccessBusy(false)
+    }
+  }
+
+  const revokeRemoteAccess = async (): Promise<void> => {
+    if (remoteAccessBusy) return
+    setRemoteAccessBusy(true)
+    setRemoteAccessError(null)
+    try {
+      await setAgentRemoteAccess(false)
+      setRemoteAccessDialogOpen(false)
+      notify('Acceso remoto revocado.', 'success')
+    } catch (error) {
+      setRemoteAccessError(
+        error instanceof Error ? error.message : 'No se pudo revocar el acceso remoto.'
+      )
+    } finally {
+      setRemoteAccessBusy(false)
     }
   }
 
@@ -591,6 +843,66 @@ function App(): React.JSX.Element {
     }
   }
 
+  const copyDeviceDiagnostic = async (device: Device): Promise<void> => {
+    const backendOrigin = (() => {
+      try {
+        return getConfiguredBackendOrigin()
+      } catch (error) {
+        return error instanceof Error
+          ? `Configuración no válida: ${error.message}`
+          : 'Configuración no válida por un error desconocido'
+      }
+    })()
+
+    const report = [
+      'JRemote Desktop - Diagnóstico del dispositivo',
+      `Generado: ${new Date().toISOString()}`,
+      `Dispositivo: ${device.name}`,
+      `ID: ${device.id}`,
+      `Hostname: ${device.hostname ?? localDevice?.name ?? 'No informado'}`,
+      `Sistema operativo: ${device.operatingSystem}`,
+      `Estado reportado por backend: ${device.status}`,
+      `Última actividad reportada: ${device.lastSeen}`,
+      `Backend configurado: ${backendOrigin}`,
+      '',
+      'Desktop',
+      `Versión: ${updateState?.currentVersion ?? localDevice?.appVersion ?? 'No informada'}`,
+      `Estado del backend: ${backendStatus}`,
+      `Error reciente: ${backendError ?? 'Ninguno informado'}`,
+      '',
+      'Rust Agent',
+      `Proceso: ${agentState?.status ?? localDevice?.agentStatus ?? 'No informado'}`,
+      `Versión: ${agentState?.version ?? localDevice?.agentVersion ?? 'No informada'}`,
+      `Backend: ${agentState?.backendState.connection ?? 'No informado'}`,
+      `Autenticación: ${agentState?.backendState.authentication ?? 'No informada'}`,
+      `Registro del dispositivo: ${agentState?.backendState.deviceRegistration ?? 'No informado'}`,
+      `Descubrimiento LAN: ${agentState?.lanDiscoveryStatus ?? 'No informado'}`,
+      `Error del agente: ${agentState?.error ?? 'Ninguno informado'}`,
+      `Diagnóstico del agente más reciente: ${agentState?.diagnostic ?? localDevice?.agentDiagnostic ?? 'Ninguno informado'}`,
+      `Interpretación y siguiente paso: ${agentDiagnosticExplanation(agentState)}`,
+      '',
+      'Diagnósticos recientes del agente:',
+      ...(agentState?.diagnostics.length
+        ? agentState.diagnostics.map((diagnostic, index) => `${index + 1}. ${diagnostic}`)
+        : ['No hay diagnósticos recientes registrados.'])
+    ].join('\n')
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('El portapapeles no está disponible en esta ventana.')
+      }
+      await navigator.clipboard.writeText(report)
+      notify('Diagnóstico copiado al portapapeles.', 'success')
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `No se pudo copiar el diagnóstico: ${error.message}`
+          : 'No se pudo copiar el diagnóstico al portapapeles.',
+        'error'
+      )
+    }
+  }
+
   const pendingFeature = (feature: string): void => {
     notify(`${feature}: pendiente de integración. Esta acción no se ha ejecutado.`, 'info')
   }
@@ -605,8 +917,34 @@ function App(): React.JSX.Element {
       return
     }
     setDeviceRegistration(null)
+    setDeviceEnrollmentComplete(false)
     setDeviceRegistrationError(null)
     setDeviceRegistrationOpen(true)
+  }
+
+  const enrollRegisteredDevice = async (registration: DeviceRegistration): Promise<void> => {
+    if (!registration.credential?.token) {
+      throw new Error('No hay una credencial inicial disponible para vincular el agente.')
+    }
+    if (!window.jremote) {
+      throw new Error('El agente de escritorio no está disponible para completar la vinculación.')
+    }
+    await window.jremote.enrollAgent(registration.credential.token)
+    setDeviceEnrollmentComplete(true)
+    setDeviceRegistration({
+      ...registration,
+      credential: { ...registration.credential, token: '' }
+    })
+    try {
+      setDevices(await connectionService.listDevices())
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `El agente se vinculó, pero no se pudo actualizar el listado: ${error.message}`
+          : 'El agente se vinculó, pero no se pudo actualizar el listado.',
+        'error'
+      )
+    }
   }
 
   const registerDevice = async (request: DeviceRegistrationRequest): Promise<void> => {
@@ -614,10 +952,16 @@ function App(): React.JSX.Element {
     deviceRegistrationRequestRef.current = true
     setDeviceRegistrationBusy(true)
     setDeviceRegistrationError(null)
+    let registration: DeviceRegistration | null = null
     try {
-      const result = await devicesService.register(request)
+      const installationId = localDevice?.id
+      if (!installationId) {
+        throw new Error('No se pudo obtener la identidad persistente del agente local.')
+      }
+      registration = await devicesService.register({ ...request, installationId })
       if (!accountRef.current) return
-      setDeviceRegistration(result)
+      setDeviceRegistration(registration)
+      setDeviceEnrollmentComplete(false)
       try {
         setDevices(await connectionService.listDevices())
       } catch (error) {
@@ -628,12 +972,16 @@ function App(): React.JSX.Element {
           'error'
         )
       }
+      if (registration.credential) await enrollRegisteredDevice(registration)
     } catch (error) {
       const message =
-        error instanceof Error ? error.message : 'No se pudo registrar el dispositivo.'
+        error instanceof Error
+          ? error.message
+          : 'No se pudo registrar y vincular el dispositivo.'
+      if (registration) setDeviceRegistration(registration)
       setDeviceRegistrationError(message)
-      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
-        setBackendAvailable(false)
+      if (error instanceof ApiError) {
+        setBackendStatus(desktopBackendStatusFromError(error))
         setBackendError(message)
       }
     } finally {
@@ -644,17 +992,46 @@ function App(): React.JSX.Element {
 
   const closeDeviceRegistration = (): void => {
     if (deviceRegistrationBusy) return
+    if (localDevice?.id) {
+      authorizationPromptHandledForRef.current = localDevice.id
+      if (!deviceEnrollmentComplete) {
+        try {
+          window.localStorage.setItem(deviceAuthorizationPromptKey(localDevice.id), 'true')
+        } catch (error) {
+          notify(
+            error instanceof Error
+              ? `No se pudo guardar que pospusiste la autorización: ${error.message}`
+              : 'No se pudo guardar que pospusiste la autorización.',
+            'error'
+          )
+        }
+      }
+    }
     setDeviceRegistrationOpen(false)
     setDeviceRegistration(null)
+    setDeviceEnrollmentComplete(false)
     setDeviceRegistrationError(null)
   }
 
-  const copyDeviceCredential = async (token: string): Promise<void> => {
+  const retryDeviceEnrollment = async (): Promise<void> => {
+    if (deviceRegistrationBusy || !deviceRegistration) return
+    setDeviceRegistrationBusy(true)
+    setDeviceRegistrationError(null)
     try {
-      await navigator.clipboard.writeText(token)
-      notify('Credencial copiada. Guárdala para vincular el agente.')
-    } catch {
-      notify('No se pudo copiar la credencial. Selecciónala y cópiala manualmente.', 'error')
+      const registration = deviceRegistration.credential
+        ? deviceRegistration
+        : {
+            ...deviceRegistration,
+            credential: await devicesService.issueCredential(deviceRegistration.device.publicId)
+          }
+      setDeviceRegistration(registration)
+      await enrollRegisteredDevice(registration)
+    } catch (error) {
+      setDeviceRegistrationError(
+        error instanceof Error ? error.message : 'No se pudo vincular el agente Rust.'
+      )
+    } finally {
+      setDeviceRegistrationBusy(false)
     }
   }
 
@@ -683,9 +1060,11 @@ function App(): React.JSX.Element {
           <DevicesPage
             devices={devices}
             lanDevices={lanDevices}
+            localDevice={localDevice}
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
             onToggleFavorite={toggleFavorite}
+            onCopyDiagnostic={(device) => void copyDeviceDiagnostic(device)}
             onAddDevice={openDeviceRegistration}
           />
         )
@@ -736,6 +1115,7 @@ function App(): React.JSX.Element {
   if (session)
     return (
       <>
+        <InsecureHttpWarning />
         {!backendAvailable && <BackendOfflineBanner hasSavedSession detail={backendError} />}
         <SessionPage
           session={session}
@@ -757,16 +1137,22 @@ function App(): React.JSX.Element {
 
   return (
     <AppShell
+      appVersion={updateState?.currentVersion ?? localDevice?.appVersion ?? null}
       activePage={activePage}
       onNavigate={setActivePage}
       theme={theme}
       onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
       user={account}
+      agentState={agentState}
+      remoteAccessAllowed={agentState?.remoteAccessAllowed ?? false}
       backendAvailable={backendAvailable}
+      backendStatus={backendStatus}
       backendError={backendError}
       onSignIn={() => setSignInOpen(true)}
       onSignOut={() => void signOut()}
+      onRequestRemoteAccess={requestRemoteAccess}
     >
+      <InsecureHttpWarning />
       {page()}
       <UpdateNotification
         open={updateNotificationOpen}
@@ -790,11 +1176,24 @@ function App(): React.JSX.Element {
         <DeviceRegistrationDialog
           localDevice={localDevice}
           registration={deviceRegistration}
+          enrollmentComplete={deviceEnrollmentComplete}
           busy={deviceRegistrationBusy}
           error={deviceRegistrationError}
           onClose={closeDeviceRegistration}
           onRegister={registerDevice}
-          onCopyCredential={(token) => void copyDeviceCredential(token)}
+          onRetryEnrollment={retryDeviceEnrollment}
+        />
+      )}
+      {remoteAccessDialogOpen && (
+        <RemoteAccessDialog
+          allowed={agentState?.remoteAccessAllowed ?? false}
+          busy={remoteAccessBusy}
+          error={remoteAccessError}
+          onClose={() => {
+            if (!remoteAccessBusy) setRemoteAccessDialogOpen(false)
+          }}
+          onGrant={() => void grantRemoteAccess()}
+          onRevoke={() => void revokeRemoteAccess()}
         />
       )}
       {signInOpen && (

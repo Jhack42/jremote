@@ -22,6 +22,13 @@ export default defineConfig(({ mode }) => {
   if (apiUrl.username || apiUrl.password) {
     throw new Error('VITE_API_URL no debe incluir credenciales.')
   }
+  if (apiUrl.pathname !== '/' || apiUrl.search || apiUrl.hash) {
+    throw new Error('VITE_API_URL debe ser la URL base del backend, sin rutas ni parámetros.')
+  }
+  const developmentMode = mode === 'development'
+  if (apiUrl.protocol === 'http:' && !developmentMode) {
+    throw new Error('HTTP solo se permite en desarrollo; producción requiere HTTPS.')
+  }
 
   const apiOrigin = apiUrl.origin
   const signalingOrigin =
@@ -36,7 +43,12 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
-    main: {},
+    main: {
+      define: {
+        __JREMOTE_BACKEND_URL__: JSON.stringify(apiOrigin),
+        __JREMOTE_DEVELOPMENT_MODE__: JSON.stringify(developmentMode)
+      }
+    },
     preload: {},
     renderer: {
       resolve: {

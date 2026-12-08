@@ -5,7 +5,34 @@ export type AgentStatus =
 export type AgentProcessStatus =
   'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'unavailable' | 'incompatible'
 export type AgentEventType =
-  'status' | 'version' | 'device' | 'lan-device' | 'connection' | 'capture' | 'diagnostic' | 'error'
+  | 'status'
+  | 'version'
+  | 'device'
+  | 'lan-device'
+  | 'connection'
+  | 'capture'
+  | 'diagnostic'
+  | 'error'
+  | 'backend-state'
+  | 'lan-status'
+
+export type BackendConnectionStatus = 'ONLINE' | 'CONNECTING' | 'OFFLINE' | 'SERVER_ERROR'
+export type DesktopBackendStatus =
+  | BackendConnectionStatus
+  | 'AUTHENTICATION_REQUIRED'
+export type AgentAuthenticationStatus =
+  | 'CHECKING'
+  | 'REGISTERED'
+  | 'ENROLLMENT_REQUIRED'
+  | 'AUTHENTICATION_REQUIRED'
+export type DeviceRegistrationStatus = 'UNKNOWN' | 'REGISTERED' | 'NOT_REGISTERED'
+export type LanDiscoveryStatus = 'CONNECTING' | 'ONLINE' | 'OFFLINE'
+
+export interface AgentBackendState {
+  connection: BackendConnectionStatus
+  authentication: AgentAuthenticationStatus
+  deviceRegistration: DeviceRegistrationStatus
+}
 
 export interface AgentSystemInfo {
   hostname: string | null
@@ -20,6 +47,8 @@ export interface AgentEvent {
   message?: string
   timestamp?: string
   data?: Record<string, unknown>
+  backendState?: AgentBackendState
+  lanDiscoveryStatus?: LanDiscoveryStatus
 }
 
 export interface LanDevice {
@@ -39,7 +68,11 @@ export interface AgentProcessState {
   protocolVersion: number | null
   deviceInfo: AgentSystemInfo | null
   diagnostic: string | null
+  diagnostics: string[]
+  remoteAccessAllowed: boolean
   error: string | null
+  backendState: AgentBackendState
+  lanDiscoveryStatus: LanDiscoveryStatus
 }
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'failed'
 export type TransferStatus = 'waiting' | 'transferring' | 'completed' | 'cancelled' | 'failed'
@@ -48,6 +81,7 @@ export type DevicePermission = 'OWNER' | 'VIEW' | 'CONTROL' | 'ADMIN'
 export interface Device {
   id: string
   name: string
+  hostname?: string | null
   operatingSystem: OperatingSystem
   status: DeviceStatus
   lastSeen: string

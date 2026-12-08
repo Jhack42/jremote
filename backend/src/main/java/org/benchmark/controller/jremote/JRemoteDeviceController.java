@@ -43,13 +43,17 @@ public class JRemoteDeviceController {
         long userId = support.requireUserId(headers);
         JRemoteDeviceService.Registration registration = devices.register(
                 userId, request.deviceName(), request.hostname(), request.operatingSystem(),
-                request.osVersion(), request.architecture(), request.agentVersion());
+                request.osVersion(), request.architecture(), request.agentVersion(),
+                request.installationId());
         var credential = registration.credential();
-        return Response.status(Response.Status.CREATED)
+        var credentialResponse = credential == null ? null
+                : new CredentialResponse(credential.id(), credential.token(), credential.expiresAt());
+        return Response.status(registration.alreadyRegistered()
+                        ? Response.Status.OK : Response.Status.CREATED)
                 .entity(new DeviceRegistrationResponse(true,
                         DeviceResponse.from(new JRemoteDeviceService.VisibleDevice(
                                 registration.device(), "OWNER")),
-                        new CredentialResponse(credential.id(), credential.token(), credential.expiresAt())))
+                        credentialResponse, registration.alreadyRegistered()))
                 .build();
     }
 

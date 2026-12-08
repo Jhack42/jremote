@@ -6,22 +6,87 @@ use std::sync::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter},
-    sync::mpsc,
+    sync::{mpsc, watch},
+    task::JoinHandle,
 };
+use zeroize::Zeroizing;
 
-use crate::{error::AgentError, system::SystemInfo};
+use crate::{
+    AgentAuthenticationState, BackendConnectionState, DesktopBackendState, DeviceRegistrationState,
+    api::ApiError, error::AgentError, system::SystemInfo,
+};
 
 const PROTOCOL_VERSION: u32 = 1;
 
 pub async fn run() -> crate::error::Result<()> {
+    crate::prepare_runtime().await;
     let (sender, mut messages) = mpsc::unbounded_channel::<Value>();
     let initialized = Arc::new(AtomicBool::new(false));
+    let (remote_access_sender, remote_access_receiver) = watch::channel(false);
+    let development_mode = std::env::var("JREMOTE_DEVELOPMENT_MODE").as_deref() == Ok("true");
+    let backend_url = match std::env::var("JREMOTE_BACKEND_URL") {
+        Ok(value) => match crate::config::validate_server_url_with_policy(&value, development_mode)
+        {
+            Ok(url) => Some(url),
+            Err(error) => {
+                emit(
+                    &sender,
+                    json!({
+                        "type": "event",
+                        "event": "diagnostic",
+                        "message": format!("URL del backend no válida: {error}"),
+                        "timestamp": timestamp()
+                    }),
+                );
+                None
+            }
+        },
+        Err(_) => {
+            emit(
+                &sender,
+                json!({
+                    "type": "event",
+                    "event": "diagnostic",
+                    "message": "Electron no proporcionó la URL del backend al agente.",
+                    "timestamp": timestamp()
+                }),
+            );
+            None
+        }
+    };
+    if backend_url.is_none() {
+        emit_backend_state(
+            &sender,
+            DesktopBackendState {
+                connection: BackendConnectionState::ServerError,
+                authentication: AgentAuthenticationState::Checking,
+                device_registration: DeviceRegistrationState::Unknown,
+            },
+        );
+    }
+    if development_mode
+        && backend_url
+            .as_deref()
+            .is_some_and(|url| url.starts_with("http://") && !crate::config::is_loopback_url(url))
+    {
+        emit(
+            &sender,
+            json!({
+                "type": "event",
+                "event": "diagnostic",
+                "message": "Advertencia: el backend usa HTTP remoto sin cifrado en desarrollo.",
+                "timestamp": timestamp()
+            }),
+        );
+    }
     let (lan_identity, device_id) = match crate::lan::discovery::LanIdentity::load_or_create() {
         Ok(identity) => {
+            emit_lan_status(&sender, "CONNECTING");
             let device_id = identity.device_id().to_owned();
             (Some(identity), Some(device_id))
         }
         Err(error) => {
+            emit_lan_status(&sender, "OFFLINE");
             emit(
                 &sender,
                 json!({
@@ -54,26 +119,20 @@ pub async fn run() -> crate::error::Result<()> {
         }),
     );
 
-    let backend_sender = sender.clone();
-    tokio::spawn(async move {
-        let result = crate::run_with_ready(|| {}).await;
-        if let Err(error) = result {
-            emit(
-                &backend_sender,
-                json!({
-                    "type": "event",
-                    "event": "diagnostic",
-                    "message": format!("Conexión al backend no disponible: {error}"),
-                    "timestamp": timestamp()
-                }),
-            );
-        }
+    let mut backend_task = backend_url.as_ref().map(|url| {
+        start_backend_task(
+            sender.clone(),
+            url.clone(),
+            development_mode,
+            remote_access_receiver.clone(),
+        )
     });
 
     if let Some(identity) = lan_identity {
         let lan_sender = sender.clone();
         tokio::spawn(async move {
             if let Err(error) = crate::lan::discovery::run(lan_sender.clone(), identity).await {
+                emit_lan_status(&lan_sender, "OFFLINE");
                 emit(
                     &lan_sender,
                     json!({
@@ -98,7 +157,50 @@ pub async fn run() -> crate::error::Result<()> {
             line = lines.next_line() => {
                 match line? {
                     Some(line) => {
-                        let response = handle_request(&line, &initialized, device_id.as_deref());
+                        let (response, enrolled) = if is_enrollment_request(&line) {
+                            match backend_url.as_deref() {
+                                Some(url) => {
+                                    let response = handle_enrollment_request(
+                                        &line,
+                                        url,
+                                        development_mode,
+                                    )
+                                    .await;
+                                    let enrolled = response["ok"] == true;
+                                    (response, enrolled)
+                                }
+                                None => (
+                                    enrollment_error(
+                                        request_id(&line),
+                                        "No hay una URL válida del backend configurada en Electron.",
+                                    ),
+                                    false,
+                                ),
+                            }
+                        } else {
+                            (
+                                handle_request(
+                                    &line,
+                                    &initialized,
+                                    device_id.as_deref(),
+                                    &remote_access_sender,
+                                ),
+                                false,
+                            )
+                        };
+                        if enrolled {
+                            if let Some(task) = backend_task.take() {
+                                task.abort();
+                            }
+                            if let Some(url) = backend_url.as_ref() {
+                                backend_task = Some(start_backend_task(
+                                    sender.clone(),
+                                    url.clone(),
+                                    development_mode,
+                                    remote_access_receiver.clone(),
+                                ));
+                            }
+                        }
                         let should_shutdown = response["ok"] == true
                             && response["result"]["status"] == "stopping";
                         write_message(&mut stdout, &response).await?;
@@ -120,7 +222,190 @@ pub async fn run() -> crate::error::Result<()> {
         }
     }
 
+    if let Some(task) = backend_task {
+        task.abort();
+    }
     Ok(())
+}
+
+fn start_backend_task(
+    sender: mpsc::UnboundedSender<Value>,
+    backend_url: String,
+    development_mode: bool,
+    remote_access: watch::Receiver<bool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        emit_backend_state(&sender, DesktopBackendState::connecting());
+        let (state_sender, mut state_receiver) = mpsc::unbounded_channel();
+        let event_sender = sender.clone();
+        let state_forwarder = tokio::spawn(async move {
+            while let Some(state) = state_receiver.recv().await {
+                emit_backend_state(&event_sender, state);
+            }
+        });
+        let result = crate::run_desktop_backend(
+            &backend_url,
+            development_mode,
+            state_sender,
+            remote_access,
+            || {},
+        )
+        .await;
+        state_forwarder.abort();
+        if let Err(error) = result {
+            emit_backend_state(&sender, backend_state_for_error(&error));
+            emit(
+                &sender,
+                json!({
+                    "type": "event",
+                    "event": "diagnostic",
+                    "message": desktop_backend_error_message(&error),
+                    "timestamp": timestamp()
+                }),
+            );
+        }
+    })
+}
+
+fn desktop_backend_error_message(error: &AgentError) -> String {
+    match error {
+        AgentError::CredentialMissing => {
+            "El agente necesita autorización. Registra o vuelve a autorizar este dispositivo desde JRemote Desktop.".to_owned()
+        }
+        AgentError::InvalidCredentialFormat | AgentError::Api(ApiError::CredentialRejected(_)) => {
+            "La credencial del agente no es válida. Vuelve a autorizar este dispositivo desde JRemote Desktop.".to_owned()
+        }
+        _ => format!("Conexión al backend no disponible: {error}"),
+    }
+}
+
+fn backend_state_for_error(error: &AgentError) -> DesktopBackendState {
+    match error {
+        AgentError::CredentialMissing => DesktopBackendState {
+            connection: BackendConnectionState::Connecting,
+            authentication: AgentAuthenticationState::EnrollmentRequired,
+            device_registration: DeviceRegistrationState::Unknown,
+        },
+        AgentError::InvalidCredentialFormat | AgentError::Api(ApiError::CredentialRejected(_)) => {
+            DesktopBackendState {
+                connection: match error {
+                    AgentError::Api(ApiError::CredentialRejected(_)) => {
+                        BackendConnectionState::Online
+                    }
+                    _ => BackendConnectionState::Connecting,
+                },
+                authentication: AgentAuthenticationState::AuthenticationRequired,
+                device_registration: DeviceRegistrationState::Unknown,
+            }
+        }
+        AgentError::Api(ApiError::Transport) => DesktopBackendState {
+            connection: BackendConnectionState::Offline,
+            authentication: AgentAuthenticationState::Registered,
+            device_registration: DeviceRegistrationState::Registered,
+        },
+        AgentError::Api(ApiError::Status(status)) if *status >= 500 || *status == 429 => {
+            DesktopBackendState::for_stored_credential(BackendConnectionState::ServerError)
+        }
+        _ => DesktopBackendState {
+            connection: BackendConnectionState::ServerError,
+            authentication: AgentAuthenticationState::Checking,
+            device_registration: DeviceRegistrationState::Unknown,
+        },
+    }
+}
+
+fn emit_backend_state(sender: &mpsc::UnboundedSender<Value>, state: DesktopBackendState) {
+    emit(
+        sender,
+        json!({
+            "type": "event",
+            "event": "backend-state",
+            "data": state,
+            "timestamp": timestamp()
+        }),
+    );
+}
+
+fn emit_lan_status(sender: &mpsc::UnboundedSender<Value>, status: &str) {
+    emit(
+        sender,
+        json!({
+            "type": "event",
+            "event": "lan-status",
+            "data": { "status": status },
+            "timestamp": timestamp()
+        }),
+    );
+}
+
+fn is_enrollment_request(line: &str) -> bool {
+    #[derive(serde::Deserialize)]
+    struct CommandProbe {
+        command: Option<String>,
+    }
+
+    serde_json::from_str::<CommandProbe>(line)
+        .ok()
+        .and_then(|request| request.command)
+        .is_some_and(|command| command == "enroll")
+}
+
+fn request_id(line: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct RequestId {
+        id: Option<String>,
+    }
+
+    serde_json::from_str::<RequestId>(line)
+        .ok()
+        .and_then(|request| request.id)
+}
+
+async fn handle_enrollment_request(
+    line: &str,
+    server_url: &str,
+    allow_insecure_remote_http_dev: bool,
+) -> Value {
+    let mut request = match serde_json::from_str::<Value>(line) {
+        Ok(request) => request,
+        Err(_) => return enrollment_error(None, "La solicitud de vinculación no es válida."),
+    };
+    let Some(id) = request.get("id").and_then(Value::as_str).map(str::to_owned) else {
+        return enrollment_error(
+            None,
+            "La solicitud de vinculación no contiene un ID válido.",
+        );
+    };
+    if request.get("type").and_then(Value::as_str) != Some("request")
+        || request.get("command").and_then(Value::as_str) != Some("enroll")
+    {
+        return enrollment_error(Some(id), "La solicitud de vinculación no es válida.");
+    }
+    let token = match request.get_mut("token") {
+        Some(Value::String(token)) if !token.is_empty() && token.len() <= 4096 => {
+            Zeroizing::new(std::mem::take(token))
+        }
+        _ => return enrollment_error(Some(id), "La credencial inicial no es válida."),
+    };
+
+    match crate::enroll_desktop(server_url, token, allow_insecure_remote_http_dev).await {
+        Ok(()) => json!({
+            "type": "response",
+            "id": id,
+            "ok": true,
+            "result": { "enrolled": true }
+        }),
+        Err(error) => enrollment_error(Some(id), &error.to_string()),
+    }
+}
+
+fn enrollment_error(id: Option<String>, message: &str) -> Value {
+    json!({
+        "type": "response",
+        "id": id,
+        "ok": false,
+        "error": { "message": message }
+    })
 }
 
 #[cfg(unix)]
@@ -140,7 +425,12 @@ async fn wait_for_shutdown() -> std::io::Result<()> {
     tokio::signal::ctrl_c().await
 }
 
-fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>) -> Value {
+fn handle_request(
+    line: &str,
+    initialized: &AtomicBool,
+    device_id: Option<&str>,
+    remote_access: &watch::Sender<bool>,
+) -> Value {
     let request = match serde_json::from_str::<Value>(line) {
         Ok(request) => request,
         Err(_) => {
@@ -168,7 +458,8 @@ fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>)
         match request.get("command").and_then(Value::as_str) {
             Some("status") => Ok(json!({
                 "status": if initialized.load(Ordering::Acquire) { "running" } else { "starting" },
-                "activeSessionCount": crate::signaling::active_session_count()
+                "activeSessionCount": crate::signaling::active_session_count(),
+                "remoteAccessAllowed": *remote_access.borrow()
             })),
             Some("version") => Ok(json!({
                 "version": env!("CARGO_PKG_VERSION"),
@@ -182,6 +473,15 @@ fn handle_request(line: &str, initialized: &AtomicBool, device_id: Option<&str>)
                     "osVersion": info.os_version,
                     "deviceId": device_id
                 }))
+            }
+            Some("set-remote-access") => {
+                match request.get("remoteAccessAllowed").and_then(Value::as_bool) {
+                    Some(allowed) => {
+                        remote_access.send_replace(allowed);
+                        Ok(json!({ "remoteAccessAllowed": allowed }))
+                    }
+                    None => Err("El permiso de acceso remoto no es válido."),
+                }
             }
             Some("shutdown") => {
                 let allow_active_sessions =
@@ -252,16 +552,19 @@ mod tests {
     use std::sync::atomic::AtomicBool;
 
     use serde_json::json;
+    use tokio::sync::watch;
 
     use super::handle_request;
 
     #[test]
     fn protocol_responds_to_version_and_status_requests() {
         let initialized = AtomicBool::new(true);
+        let (remote_access, _) = watch::channel(false);
         let version = handle_request(
             r#"{"type":"request","id":"v1","command":"version"}"#,
             &initialized,
             None,
+            &remote_access,
         );
         assert_eq!(version["type"], "response");
         assert_eq!(version["id"], "v1");
@@ -272,13 +575,16 @@ mod tests {
             r#"{"type":"request","id":"s1","command":"status"}"#,
             &initialized,
             None,
+            &remote_access,
         );
         assert_eq!(status["result"]["status"], "running");
+        assert_eq!(status["result"]["remoteAccessAllowed"], false);
 
         let device = handle_request(
             r#"{"type":"request","id":"d1","command":"device-info"}"#,
             &initialized,
             Some("stable-lan-identity"),
+            &remote_access,
         );
         assert_eq!(device["result"]["deviceId"], "stable-lan-identity");
     }
@@ -286,15 +592,17 @@ mod tests {
     #[test]
     fn protocol_rejects_unknown_commands_and_malformed_json() {
         let initialized = AtomicBool::new(false);
+        let (remote_access, _) = watch::channel(false);
         let unknown = handle_request(
-            r#"{"type":"request","id":"x1","command":"enroll"}"#,
+            r#"{"type":"request","id":"x1","command":"unknown"}"#,
             &initialized,
             None,
+            &remote_access,
         );
         assert_eq!(unknown["ok"], false);
         assert!(unknown["error"]["message"].is_string());
 
-        let malformed = handle_request("{", &initialized, None);
+        let malformed = handle_request("{", &initialized, None, &remote_access);
         assert_eq!(malformed["event"], "error");
         assert_eq!(
             malformed["message"],
@@ -305,13 +613,49 @@ mod tests {
     #[test]
     fn protocol_stops_cleanly_when_no_remote_sessions_are_active() {
         let initialized = AtomicBool::new(true);
+        let (remote_access, _) = watch::channel(false);
         let response = handle_request(
             r#"{"type":"request","id":"stop1","command":"shutdown","allowActiveSessions":false}"#,
             &initialized,
             None,
+            &remote_access,
         );
         assert_eq!(response["ok"], true);
         assert_eq!(response["result"]["status"], "stopping");
         assert_eq!(response["result"]["activeSessionCount"], 0);
+    }
+
+    #[test]
+    fn protocol_updates_the_session_scoped_remote_access_permission() {
+        let initialized = AtomicBool::new(true);
+        let (remote_access, mut state) = watch::channel(false);
+        let response = handle_request(
+            r#"{"type":"request","id":"grant1","command":"set-remote-access","remoteAccessAllowed":true}"#,
+            &initialized,
+            None,
+            &remote_access,
+        );
+
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"]["remoteAccessAllowed"], true);
+        assert!(*state.borrow_and_update());
+    }
+
+    #[tokio::test]
+    async fn enrollment_protocol_rejects_invalid_credentials_before_saving_them() {
+        let response = super::handle_enrollment_request(
+            r#"{"type":"request","id":"enroll1","command":"enroll","token":"invalid"}"#,
+            "http://localhost:9011",
+            false,
+        )
+        .await;
+
+        assert_eq!(response["type"], "response");
+        assert_eq!(response["id"], "enroll1");
+        assert_eq!(response["ok"], false);
+        assert_eq!(
+            response["error"]["message"],
+            "La credencial no tiene el formato esperado."
+        );
     }
 }

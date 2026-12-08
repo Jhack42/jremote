@@ -158,6 +158,11 @@ pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) ->
     socket
         .set_multicast_loop_v4(true)
         .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
+    let _ = sender.send(json!({
+        "type": "event",
+        "event": "lan-status",
+        "data": { "status": "ONLINE" }
+    }));
 
     let system = SystemInfo::collect();
     let name = safe_device_name(system.hostname.as_deref().unwrap_or("JRemote"));

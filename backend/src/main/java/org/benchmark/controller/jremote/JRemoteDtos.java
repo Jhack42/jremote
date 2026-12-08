@@ -16,7 +16,8 @@ public final class JRemoteDtos {
             String operatingSystem,
             String osVersion,
             String architecture,
-            String agentVersion) {
+            String agentVersion,
+            String installationId) {
     }
 
     public record UpdateDeviceRequest(String deviceName, String hostname) {
@@ -90,7 +91,8 @@ public final class JRemoteDtos {
     public record DeviceRegistrationResponse(
             boolean success,
             DeviceResponse device,
-            CredentialResponse credential) {
+            CredentialResponse credential,
+            boolean alreadyRegistered) {
     }
 
     public record AgentHeartbeatResponse(
