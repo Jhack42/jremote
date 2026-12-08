@@ -13,13 +13,13 @@ git add .
 git commit -m "ci: add multiplatform release workflow"
 git push origin main
 
-git tag v1.0.1
-git push origin v1.0.1
+git tag v1.0.2
+git push origin v1.0.2
 
 
 
 git switch main
 git pull --ff-only origin main
 node -p "require('./desktop/package.json').version"  # debe mostrar 1.0.0
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.0.2
+git push origin v1.0.2
