@@ -1,11 +1,14 @@
 use std::{
     future::Future,
     sync::{
-        Arc, Mutex,
+        Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
+
+#[cfg(target_os = "linux")]
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use image::{DynamicImage, RgbaImage};
@@ -262,28 +265,59 @@ async fn initialize_portal_capture() -> CaptureResult<CaptureManager> {
 }
 
 struct XCapCapture {
-    monitor: Option<xcap::Monitor>,
+    requests: std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<CaptureResult<RgbaImage>>>,
 }
 
 impl XCapCapture {
     fn initialize() -> CaptureResult<(Self, RgbaImage)> {
-        let monitors = xcap::Monitor::all().map_err(|error| error.to_string())?;
-        let mut selected = None;
-        for monitor in monitors {
-            if selected.is_none() {
-                selected = Some(monitor.clone());
-            }
-            if monitor.is_primary().map_err(|error| error.to_string())? {
-                selected = Some(monitor);
-                break;
-            }
-        }
-        let monitor =
-            selected.ok_or_else(|| "No se encontró una pantalla para capturar.".to_owned())?;
-        let first_frame = monitor.capture_image().map_err(|error| error.to_string())?;
+        let (request_sender, request_receiver) =
+            std::sync::mpsc::channel::<tokio::sync::oneshot::Sender<CaptureResult<RgbaImage>>>();
+        let (initialized_sender, initialized_receiver) =
+            std::sync::mpsc::sync_channel::<CaptureResult<RgbaImage>>(1);
+        std::thread::Builder::new()
+            .name("jremote-xcap".to_owned())
+            .spawn(move || {
+                let result = (|| {
+                    let monitors = xcap::Monitor::all().map_err(|error| error.to_string())?;
+                    let mut selected = None;
+                    for monitor in monitors {
+                        if selected.is_none() {
+                            selected = Some(monitor.clone());
+                        }
+                        if monitor.is_primary().map_err(|error| error.to_string())? {
+                            selected = Some(monitor);
+                            break;
+                        }
+                    }
+                    let monitor = selected
+                        .ok_or_else(|| "No se encontró una pantalla para capturar.".to_owned())?;
+                    let first_frame = monitor.capture_image().map_err(|error| error.to_string())?;
+                    Ok::<_, String>((monitor, first_frame))
+                })();
+
+                match result {
+                    Ok((monitor, first_frame)) => {
+                        if initialized_sender.send(Ok(first_frame)).is_err() {
+                            return;
+                        }
+                        while let Ok(response) = request_receiver.recv() {
+                            let _ = response
+                                .send(monitor.capture_image().map_err(|error| error.to_string()));
+                        }
+                    }
+                    Err(error) => {
+                        let _ = initialized_sender.send(Err(error));
+                    }
+                }
+            })
+            .map_err(|error| format!("No se pudo iniciar el worker de captura XCap: {error}"))?;
+
+        let first_frame = initialized_receiver.recv().map_err(|error| {
+            format!("El worker de captura XCap terminó al inicializar: {error}")
+        })??;
         Ok((
             Self {
-                monitor: Some(monitor),
+                requests: request_sender,
             },
             first_frame,
         ))
@@ -297,18 +331,13 @@ impl ScreenCapture for XCapCapture {
     }
 
     async fn next_frame(&mut self) -> CaptureResult<RgbaImage> {
-        let monitor = self
-            .monitor
-            .take()
-            .ok_or_else(|| "El monitor XCap no está disponible.".to_owned())?;
-        let capture_result = tokio::task::spawn_blocking(move || {
-            let result = monitor.capture_image().map_err(|error| error.to_string());
-            (monitor, result)
-        })
-        .await
-        .map_err(|error| format!("Falló el worker de captura XCap: {error}"))?;
-        self.monitor = Some(capture_result.0);
-        capture_result.1
+        let (response_sender, response_receiver) = tokio::sync::oneshot::channel();
+        self.requests
+            .send(response_sender)
+            .map_err(|_| "El worker de captura XCap terminó.".to_owned())?;
+        response_receiver
+            .await
+            .map_err(|error| format!("El worker de captura XCap no respondió: {error}"))?
     }
 }
 
