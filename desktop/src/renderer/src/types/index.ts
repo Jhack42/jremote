@@ -3,6 +3,7 @@ export type DeviceStatus = 'online' | 'offline' | 'busy'
 export type AgentStatus = 'connected' | 'disconnected' | 'not-installed' | 'unknown'
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'failed'
 export type TransferStatus = 'waiting' | 'transferring' | 'completed' | 'cancelled' | 'failed'
+export type DevicePermission = 'OWNER' | 'VIEW' | 'CONTROL' | 'ADMIN'
 
 export interface Device {
   id: string
@@ -21,7 +22,7 @@ export interface Connection {
   startedAt: string
   duration: string
   status: ConnectionStatus
-  type: 'Directa' | 'Relay' | 'Demo'
+  type: 'Directa' | 'Relay' | 'WebRTC' | 'Demo'
 }
 
 export interface RemoteSession {
@@ -30,6 +31,7 @@ export interface RemoteSession {
   status: ConnectionStatus
   startedAt: string
   demo: boolean
+  permission: DevicePermission
 }
 
 export interface Transfer {
@@ -68,5 +70,6 @@ export type PageId = 'home' | 'devices' | 'recent' | 'favorites' | 'transfers' |
 export interface RemoteAdapter {
   listDevices(): Promise<Device[]>
   findDevice(id: string): Promise<Device | null>
-  createSession(device: Device, password?: string): Promise<RemoteSession>
+  createSession(device: Device): Promise<RemoteSession>
+  endSession(id: string): Promise<void>
 }

@@ -70,8 +70,7 @@ export function DevicesPage({
         </div>
       </div>
       <div className="results-caption">
-        {filtered.length} {filtered.length === 1 ? 'dispositivo' : 'dispositivos'}{' '}
-        <span className="demo-tag">DATOS DEMO</span>
+        {filtered.length} {filtered.length === 1 ? 'dispositivo' : 'dispositivos'}
       </div>
       {loading ? (
         <div className="device-list">
@@ -100,10 +99,7 @@ export function DevicesPage({
       )}
       <div className="notice-banner">
         <Icon name="shield" size={17} />
-        <span>
-          Estos dispositivos son ejemplos locales. El registro real se habilitará al integrar el
-          backend de JRemote.
-        </span>
+        <span>Los dispositivos y permisos se cargan desde tu cuenta JRemote.</span>
       </div>
     </div>
   )

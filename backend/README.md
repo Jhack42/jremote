@@ -45,6 +45,12 @@ The PostgreSQL schema is managed manually with pgModeler. Flyway migrations
 are disabled at startup and Hibernate schema management is `none`; starting
 the application does not change the schema.
 
+The backend authentication service requires the `public.auth_sessions` table.
+For databases created before that table was added, apply
+[`doc/auth_sessions.sql`](doc/auth_sessions.sql) manually, then restart the
+backend. Without it, login and session validation cannot persist or recover a
+JRemote session.
+
 ## Running and checking the backend
 
 From `backend/`, start Quarkus in dev mode:
@@ -205,7 +211,7 @@ Configuration overrides used by authentication:
 | `AUTH_FRONTEND_ORIGIN` | Optional comma-separated allowlist for frontend links |
 | `AUTH_CORS_ORIGINS` | Optional exact origins allowed to call the API with credentials |
 | `AUTH_COOKIE_SECURE` | Set to `true` behind HTTPS; use `false` only for local development |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI` | Required only when Google OAuth is enabled |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `AUTH_GOOGLE_DESKTOP_REDIRECT_URI` | Required only when Google OAuth is enabled; register both callback URIs with Google |
 
 The `auth_sessions` table and the existing user, role, provider, user-role,
 user-provider, and password-reset tables must already exist in the manually
@@ -226,7 +232,8 @@ Other environment overrides for optional infrastructure settings include:
 
 - Device policy: `JREMOTE_DEVICE_CREDENTIAL_TTL`,
   `JREMOTE_DEVICE_OFFLINE_AFTER`, `JREMOTE_DEVICE_OFFLINE_CHECK_INTERVAL`
-- OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`
+- OAuth: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`,
+  `AUTH_GOOGLE_DESKTOP_REDIRECT_URI`
 - MinIO: `MINIO_ENDPOINT`, `MINIO_ACCESS_KEY`, `MINIO_SECRET_KEY`,
   `MINIO_BUCKET`, `MINIO_PUBLIC_URL`, `MINIO_FFMPEG_CONTAINER_NAME`,
   `MINIO_FFMPEG_USE_SSH`

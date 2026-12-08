@@ -17,20 +17,35 @@ pnpm lint
 pnpm build
 ```
 
-## Estado actual
+## Conexión remota
 
-La aplicación ofrece una interfaz de escritorio navegable y un adaptador local **DEMO**. Los IDs de ejemplo (`123456789`, `987654321`, `456123789` y `789456123`) no son equipos reales; usa la contraseña `demo` para recorrer la autenticación y abrir la pantalla de sesión. La pantalla de sesión no recibe ni simula vídeo remoto: no existe aún backend, agente Rust, señalización ni transporte WebRTC.
+Desktop funciona como cliente independiente de `jremote/web`: usa su propia configuración `VITE_API_URL`, cliente HTTP, autenticación, servicios de dispositivos/sesiones y transporte WebRTC. Ambos clientes consumen las mismas APIs, sesiones, señalización y base de datos del backend; Desktop no importa código de `web`.
 
-La información local que expone Electron se limita al nombre del equipo, plataforma y versión de la app. El ID JRemote, la dirección local y la versión del agente permanecen sin definir hasta que se integre el agente nativo.
+1. Copia `.env.example` a `.env` y configura `VITE_API_URL` con la URL del backend Quarkus. Para backend local, usa `http://localhost:9011`; si el backend está en otro equipo, usa su URL HTTPS.
+2. Asegúrate de que `AUTH_CORS_ORIGINS` en el backend incluya `jremote://app`; en desarrollo debe permitir también `http://localhost:5173`.
+3. Ejecuta `pnpm dev`, inicia sesión y selecciona un dispositivo disponible.
+4. El agente Rust existente debe estar activo y vinculado al backend en el dispositivo remoto.
+
+La autenticación de Desktop usa sus propios endpoints `/api/desktop/auth`. Electron cifra el token y el perfil de la cuenta con `safeStorage` dentro de su directorio de datos; no se guarda el token en `localStorage`. Al abrir la app se muestra la cuenta guardada mientras se valida con el backend. Si no responde, Desktop conserva esa sesión local y vuelve a comprobar cada 10 segundos; al reconectar, valida la sesión y actualiza los dispositivos. Cerrar sesión elimina también el token local y las cookies de autenticación de Electron.
+
+El backend debe tener creada la tabla `public.auth_sessions`; si falta, aplica manualmente [`../backend/doc/auth_sessions.sql`](../backend/doc/auth_sessions.sql) y reinicia Quarkus. El canal WebRTC recibe audio/vídeo y utiliza los canales `jremote-screen-v1` y `jremote-pointer-v1` del agente. El control remoto se solicita explícitamente y solo se habilita con permiso suficiente y agente Linux.
+
+Para habilitar Google OAuth, registra `AUTH_GOOGLE_DESKTOP_REDIRECT_URI` en la consola de Google con la URI pública del backend terminada en `/api/desktop/auth/google/callback`. Electron maneja el retorno `jremote://app/index.html` y canjea el código OAuth de un solo uso.
+
+El ejemplo HTTP de `.env.example` está pensado para desarrollo local con `pnpm dev`. Las versiones empaquetadas deben conectarse por HTTPS para que funcione la cookie de autenticación segura.
+
+Electron carga el renderer empaquetado desde el origen seguro `jremote://app`. Ese origen debe estar permitido tanto en CORS como en la lista de orígenes de señalización del backend. Si se configura `AUTH_CORS_ORIGINS` manualmente, incluye también los orígenes que necesite Web y el origen de Desktop.
+
+Desktop no instala ni inicia el agente local automáticamente. Para ofrecer este equipo como host remoto, instala y ejecuta el agente Rust existente con su flujo de vinculación; no hace falta crear otro agente.
 
 ## Estructura
 
-- `src/main`: proceso principal de Electron e IPC de sistema/actualizaciones.
+- `src/main`: proceso principal de Electron, origen seguro del renderer e IPC de sistema/actualizaciones.
 - `src/preload`: API explícita y tipada expuesta al renderer.
 - `src/renderer/src/components`: elementos reutilizables de interfaz.
 - `src/renderer/src/pages`: Inicio, dispositivos, actividad, favoritos, transferencias, configuración y sesión.
 - `src/renderer/src/services`: servicios de dispositivo, conexión, sesión, transferencias, sistema y actualizaciones.
-- `src/renderer/src/services/DemoAdapter.ts`: adaptador local reemplazable por adaptadores de backend.
+- `src/renderer/src/services/BackendAdapter.ts`: adapta los contratos de Web a la interfaz de Desktop.
 - `src/renderer/src/types`: contratos compartidos del cliente.
 
-Electron Updater y la configuración de publicación existentes se mantienen. El proveedor de actualizaciones debe configurarse para un feed de releases real antes de distribuir actualizaciones. No se conecta a Quarkus, WebRTC ni Rust hasta que esos componentes existan.
+Electron Updater y la configuración de publicación existentes se mantienen. El proveedor de actualizaciones debe configurarse para un feed de releases real antes de distribuir actualizaciones.

@@ -1,0 +1,447 @@
+import type { DevicePermission, User } from '../types'
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+    readonly status?: number
+  ) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+
+export interface BackendDevice {
+  publicId: string
+  deviceName: string
+  operatingSystem: 'WINDOWS' | 'LINUX' | 'MACOS' | 'OTHER'
+  status: 'ONLINE' | 'OFFLINE' | 'BUSY'
+  lastSeenAt: string | null
+  permission: DevicePermission
+  favorite: boolean
+}
+
+export interface BackendSession {
+  id: string
+  deviceId: string
+  deviceName: string
+  operatingSystem: 'WINDOWS' | 'LINUX' | 'MACOS' | 'OTHER'
+  status: 'connecting' | 'connected' | 'disconnected' | 'failed'
+  startedAt: string
+  permission: DevicePermission
+}
+
+const requestTimeoutMs = 15_000
+let accessToken: string | null = null
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function getApiBaseUrl(): string {
+  const configuredUrl = import.meta.env.VITE_API_URL?.trim()
+  if (!configuredUrl) {
+    throw new ApiError(
+      'Configura VITE_API_URL en desktop/.env para conectar con JRemote.',
+      'API_NOT_CONFIGURED'
+    )
+  }
+
+  let url: URL
+  try {
+    url = new URL(configuredUrl)
+  } catch {
+    throw new ApiError('VITE_API_URL no contiene una URL válida.', 'INVALID_API_URL')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new ApiError('El backend debe usar HTTP o HTTPS.', 'INVALID_API_URL')
+  }
+  return url.toString().replace(/\/+$/, '')
+}
+
+async function apiRequest(path: string, init: RequestInit = {}): Promise<unknown> {
+  const baseUrl = getApiBaseUrl()
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), requestTimeoutMs)
+
+  try {
+    const response = await fetch(`${baseUrl}${normalizedPath}`, {
+      ...init,
+      signal: controller.signal,
+      credentials: 'include',
+      headers: {
+        Accept: 'application/json',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        ...init.headers
+      }
+    })
+
+    if (!response.ok) {
+      if (
+        response.status === 401 &&
+        !normalizedPath.startsWith('/api/auth/') &&
+        !normalizedPath.startsWith('/api/desktop/auth/') &&
+        typeof window !== 'undefined'
+      ) {
+        window.dispatchEvent(new Event('jremote:session-expired'))
+      }
+      let body: unknown = null
+      try {
+        body = (await response.json()) as unknown
+      } catch {
+        if (controller.signal.aborted) {
+          throw new ApiError(
+            'La solicitud al backend agotó el tiempo de espera.',
+            'REQUEST_TIMEOUT'
+          )
+        }
+      }
+      const message =
+        isRecord(body) && typeof body.message === 'string'
+          ? body.message
+          : `El backend respondió con el estado ${response.status}.`
+      throw new ApiError(message, 'API_ERROR', response.status)
+    }
+
+    if (response.status === 204) return null
+    const contentType = response.headers.get('content-type') ?? ''
+    if (!contentType.toLowerCase().includes('application/json')) {
+      throw new ApiError('El backend devolvió una respuesta que no es JSON.', 'INVALID_RESPONSE')
+    }
+    try {
+      return (await response.json()) as unknown
+    } catch {
+      if (controller.signal.aborted) {
+        throw new ApiError('La solicitud al backend agotó el tiempo de espera.', 'REQUEST_TIMEOUT')
+      }
+      throw new ApiError('El backend devolvió JSON no válido.', 'INVALID_RESPONSE')
+    }
+  } catch (error) {
+    if (error instanceof ApiError) throw error
+    if (controller.signal.aborted) {
+      throw new ApiError('La solicitud al backend agotó el tiempo de espera.', 'REQUEST_TIMEOUT')
+    }
+    const detail = error instanceof Error ? error.message : 'error de red desconocido'
+    throw new ApiError(
+      `No se pudo contactar con ${new URL(baseUrl).host} desde ${window.location.origin}: ${detail}. Revisa VITE_API_URL, CORS y la conexión.`,
+      'NETWORK_ERROR'
+    )
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+function requiredString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
+}
+
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value))
+}
+
+function isPermission(value: unknown): value is DevicePermission {
+  return value === 'OWNER' || value === 'VIEW' || value === 'CONTROL' || value === 'ADMIN'
+}
+
+function invalidResponse(): ApiError {
+  return new ApiError('El backend devolvió datos con formato no válido.', 'INVALID_RESPONSE')
+}
+
+function parseUser(value: unknown): User {
+  if (
+    !isRecord(value) ||
+    (!(typeof value.id === 'number' && Number.isSafeInteger(value.id)) &&
+      !requiredString(value.id)) ||
+    typeof value.correo !== 'string' ||
+    typeof value.nombreUsuario !== 'string'
+  ) {
+    throw invalidResponse()
+  }
+  const name =
+    [value.nombre, value.apellido]
+      .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
+      .map((part) => part.trim())
+      .join(' ') || value.nombreUsuario
+
+  return {
+    name,
+    email: value.correo,
+    avatar: name.slice(0, 2).toUpperCase()
+  }
+}
+
+function isCachedUser(value: unknown): value is User {
+  return (
+    isRecord(value) &&
+    typeof value.name === 'string' &&
+    typeof value.email === 'string' &&
+    typeof value.avatar === 'string'
+  )
+}
+
+function parseBackendDevice(value: unknown, favorite: boolean): BackendDevice {
+  if (
+    !isRecord(value) ||
+    !requiredString(value.publicId) ||
+    !requiredString(value.deviceName) ||
+    (value.operatingSystem !== 'WINDOWS' &&
+      value.operatingSystem !== 'LINUX' &&
+      value.operatingSystem !== 'MACOS' &&
+      value.operatingSystem !== 'OTHER') ||
+    (value.status !== 'ONLINE' && value.status !== 'OFFLINE' && value.status !== 'BUSY') ||
+    !(value.lastSeenAt === null || isTimestamp(value.lastSeenAt)) ||
+    !isPermission(value.permission)
+  ) {
+    throw invalidResponse()
+  }
+  return {
+    publicId: value.publicId,
+    deviceName: value.deviceName,
+    operatingSystem: value.operatingSystem,
+    status: value.status,
+    lastSeenAt: value.lastSeenAt,
+    permission: value.permission,
+    favorite
+  }
+}
+
+function parseDeviceList(value: unknown, favoriteIds: Set<string>): BackendDevice[] {
+  if (!Array.isArray(value)) throw invalidResponse()
+  return value.map((item) => {
+    const device = parseBackendDevice(item, false)
+    return { ...device, favorite: favoriteIds.has(device.publicId) }
+  })
+}
+
+function parseSession(value: unknown): BackendSession {
+  if (
+    !isRecord(value) ||
+    !requiredString(value.id) ||
+    !requiredString(value.deviceId) ||
+    !requiredString(value.deviceName) ||
+    (value.operatingSystem !== 'WINDOWS' &&
+      value.operatingSystem !== 'LINUX' &&
+      value.operatingSystem !== 'MACOS' &&
+      value.operatingSystem !== 'OTHER') ||
+    (value.status !== 'connecting' &&
+      value.status !== 'connected' &&
+      value.status !== 'disconnected' &&
+      value.status !== 'failed') ||
+    !isTimestamp(value.startedAt) ||
+    !isPermission(value.permission)
+  ) {
+    throw invalidResponse()
+  }
+  return {
+    id: value.id,
+    deviceId: value.deviceId,
+    deviceName: value.deviceName,
+    operatingSystem: value.operatingSystem,
+    status: value.status,
+    startedAt: value.startedAt,
+    permission: value.permission
+  }
+}
+
+function parseFavorites(value: unknown): Set<string> {
+  if (!Array.isArray(value)) throw invalidResponse()
+  return new Set(
+    value.map((item) => {
+      if (!isRecord(item) || !isRecord(item.device) || !requiredString(item.device.publicId)) {
+        throw invalidResponse()
+      }
+      return item.device.publicId
+    })
+  )
+}
+
+export const authService = {
+  async restoreStoredSession(): Promise<User | null> {
+    if (!window.jremote) {
+      throw new ApiError(
+        'El almacenamiento seguro de Electron no está disponible.',
+        'STORAGE_ERROR'
+      )
+    }
+    const stored = await window.jremote.loadAuthSession()
+    if (stored === null) return null
+    if (
+      !isRecord(stored) ||
+      !(stored.accessToken === null || typeof stored.accessToken === 'string') ||
+      typeof stored.apiOrigin !== 'string' ||
+      !isCachedUser(stored.user)
+    ) {
+      throw new ApiError(
+        'La sesión guardada de JRemote tiene un formato no válido.',
+        'STORAGE_ERROR'
+      )
+    }
+    if (stored.apiOrigin !== new URL(getApiBaseUrl()).origin) {
+      await window.jremote.clearAuthSession()
+      return null
+    }
+    accessToken = stored.accessToken
+    return stored.user
+  },
+
+  async persistSession(user: User): Promise<void> {
+    if (!window.jremote) {
+      throw new ApiError(
+        'El almacenamiento seguro de Electron no está disponible.',
+        'STORAGE_ERROR'
+      )
+    }
+    await window.jremote.saveAuthSession({
+      accessToken,
+      apiOrigin: new URL(getApiBaseUrl()).origin,
+      user
+    })
+  },
+
+  async clearStoredSession(): Promise<void> {
+    accessToken = null
+    if (!window.jremote) {
+      throw new ApiError(
+        'El almacenamiento seguro de Electron no está disponible.',
+        'STORAGE_ERROR'
+      )
+    }
+    await window.jremote.clearAuthSession()
+  },
+
+  async getCurrentUser(): Promise<User | null> {
+    const result = await apiRequest('/api/desktop/auth/check')
+    if (!isRecord(result) || typeof result.authenticated !== 'boolean') throw invalidResponse()
+    return result.authenticated ? parseUser(result.user) : null
+  },
+
+  async signIn(email: string, password: string): Promise<User> {
+    const result = await apiRequest('/api/desktop/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password })
+    })
+    if (
+      !isRecord(result) ||
+      result.success !== true ||
+      typeof result.accessToken !== 'string' ||
+      !result.accessToken
+    ) {
+      throw new Error(
+        isRecord(result) && typeof result.message === 'string'
+          ? result.message
+          : 'El backend no devolvió una sesión válida para Desktop.'
+      )
+    }
+    const user = parseUser(result.user)
+    accessToken = result.accessToken
+    return user
+  },
+
+  async getGoogleAuthorizationUrl(): Promise<string> {
+    const query = new URLSearchParams({ frontend_url: 'jremote://app' })
+    const result = await apiRequest(`/api/desktop/auth/google/redirect?${query}`)
+    if (!isRecord(result) || typeof result.redirect_url !== 'string') {
+      throw invalidResponse()
+    }
+    const redirectUrl = new URL(result.redirect_url)
+    if (redirectUrl.origin !== 'https://accounts.google.com') {
+      throw new ApiError(
+        'El backend devolvió un proveedor de autenticación inesperado.',
+        'INVALID_RESPONSE'
+      )
+    }
+    return redirectUrl.toString()
+  },
+
+  async exchangeGoogleCode(code: string): Promise<User> {
+    const result = await apiRequest('/api/desktop/auth/google/exchange', {
+      method: 'POST',
+      body: JSON.stringify({ code })
+    })
+    if (
+      !isRecord(result) ||
+      result.success !== true ||
+      typeof result.accessToken !== 'string' ||
+      !result.accessToken
+    ) {
+      throw new Error(
+        isRecord(result) && typeof result.message === 'string'
+          ? result.message
+          : 'El backend no devolvió una sesión válida para Desktop.'
+      )
+    }
+    const user = parseUser(result.user)
+    accessToken = result.accessToken
+    return user
+  },
+
+  async signOut(): Promise<void> {
+    let requestError: unknown
+    try {
+      const result = await apiRequest('/api/desktop/auth/logout', { method: 'POST' })
+      if (!isRecord(result) || result.success !== true) {
+        throw new Error(
+          isRecord(result) && typeof result.message === 'string'
+            ? result.message
+            : 'El backend no confirmó el cierre de sesión.'
+        )
+      }
+    } catch (error) {
+      requestError = error
+    }
+    await this.clearStoredSession()
+    if (requestError) throw requestError
+  }
+}
+
+export const devicesService = {
+  async list(): Promise<BackendDevice[]> {
+    const [devicePayload, favoritePayload] = await Promise.all([
+      apiRequest('/api/jremote/devices'),
+      apiRequest('/api/jremote/favorites')
+    ])
+    return parseDeviceList(devicePayload, parseFavorites(favoritePayload))
+  },
+
+  async findById(id: string): Promise<BackendDevice> {
+    const [devicePayload, favoritePayload] = await Promise.all([
+      apiRequest(`/api/jremote/devices/${encodeURIComponent(id)}`),
+      apiRequest('/api/jremote/favorites')
+    ])
+    const favoriteIds = parseFavorites(favoritePayload)
+    const device = parseBackendDevice(devicePayload, false)
+    return { ...device, favorite: favoriteIds.has(device.publicId) }
+  }
+}
+
+export const connectionsService = {
+  async start(deviceId: string): Promise<BackendSession> {
+    return parseSession(
+      await apiRequest('/api/jremote/sessions', {
+        method: 'POST',
+        body: JSON.stringify({ deviceId })
+      })
+    )
+  },
+
+  async get(id: string): Promise<BackendSession> {
+    return parseSession(await apiRequest(`/api/jremote/sessions/${encodeURIComponent(id)}`))
+  },
+
+  async end(id: string): Promise<void> {
+    await apiRequest(`/api/jremote/sessions/${encodeURIComponent(id)}/end`, {
+      method: 'POST'
+    })
+  },
+
+  signalingUrl(sessionId: string): string {
+    const url = new URL(getApiBaseUrl())
+    url.pathname = `${url.pathname.replace(/\/+$/, '')}/api/jremote/signaling/${encodeURIComponent(sessionId)}/viewer`
+    url.search = ''
+    url.hash = ''
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+    return url.toString()
+  }
+}

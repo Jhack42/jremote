@@ -26,6 +26,7 @@ interface SettingsPageProps {
   confirmDisconnect: boolean
   onConfirmDisconnectChange: (enabled: boolean) => void
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void
+  backendAvailable: boolean
 }
 
 export function SettingsPage({
@@ -34,7 +35,8 @@ export function SettingsPage({
   localDevice,
   confirmDisconnect,
   onConfirmDisconnectChange,
-  onNotify
+  onNotify,
+  backendAvailable
 }: SettingsPageProps): React.JSX.Element {
   const [tab, setTab] = useState<SettingsTab>('general')
   const [autoStart, setAutoStart] = useState(false)
@@ -200,24 +202,29 @@ export function SettingsPage({
         return (
           <SettingsGroup
             title="Conexión"
-            description="Configuración de infraestructura para futuras conexiones."
+            description="Estado de la cuenta, señalización y servicio de sesiones."
           >
             <div className="settings-info-card">
-              <span className="status-dot muted" />
+              <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
               <div>
-                <strong>Backend no configurado</strong>
+                <strong>{backendAvailable ? 'Backend conectado' : 'Backend no disponible'}</strong>
                 <p>
-                  JRemote no está conectado a un servidor. Las conexiones de esta versión son solo
-                  DEMO.
+                  {backendAvailable
+                    ? 'Desktop usa la autenticación, las sesiones y la señalización de JRemote Web.'
+                    : 'Configura VITE_API_URL en el archivo .env y verifica la disponibilidad del backend.'}
                 </p>
               </div>
-              <span className="status-pill pending">Sin conexión</span>
+              <span className={`status-pill ${backendAvailable ? 'success' : 'pending'}`}>
+                {backendAvailable ? 'Conectado' : 'Sin conexión'}
+              </span>
             </div>
             <SettingRow
               title="Servidor backend"
               detail="URL del servicio de señalización y autenticación"
             >
-              <span className="settings-value">No configurado</span>
+              <span className="settings-value">
+                {backendAvailable ? 'Configurado en .env' : 'No disponible'}
+              </span>
             </SettingRow>
             <SettingRow title="STUN / TURN" detail="Servidores para atravesar NAT">
               <button
@@ -238,7 +245,7 @@ export function SettingsPage({
         return (
           <SettingsGroup
             title="Seguridad"
-            description="Los controles de seguridad se habilitarán junto con la autenticación del backend."
+            description="La autenticación de la cuenta y el acceso a dispositivos se validan en el backend."
           >
             <SettingRow
               title="Confirmar conexiones entrantes"

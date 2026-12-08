@@ -1,6 +1,6 @@
 import { ConnectionService } from './connectionService'
-import { DemoAdapter } from './DemoAdapter'
+import { BackendAdapter } from './BackendAdapter'
 
-const adapter = new DemoAdapter()
+const adapter = new BackendAdapter()
 
 export const connectionService = new ConnectionService(adapter)

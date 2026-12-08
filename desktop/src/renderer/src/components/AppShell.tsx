@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { PageId } from '../types'
 import { Icon, type IconName } from './Icon'
+import { BackendOfflineBanner } from './BackendOfflineBanner'
 
 const navigation: { id: PageId; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Inicio', icon: 'home' },
@@ -24,6 +25,10 @@ interface AppShellProps {
   onNavigate: (page: PageId) => void
   onToggleTheme: () => void
   theme: 'dark' | 'light' | 'system'
+  user: { name: string; email: string }
+  backendAvailable: boolean
+  backendError: string | null
+  onSignOut: () => void
   children: ReactNode
 }
 
@@ -32,10 +37,15 @@ export function AppShell({
   onNavigate,
   onToggleTheme,
   theme,
+  user,
+  backendAvailable,
+  backendError,
+  onSignOut,
   children
 }: AppShellProps): React.JSX.Element {
   return (
     <div className="app-shell">
+      {!backendAvailable && <BackendOfflineBanner hasSavedSession detail={backendError} />}
       <aside className="sidebar">
         <button className="brand" onClick={() => onNavigate('home')} aria-label="JRemote inicio">
           <span className="brand-mark">
@@ -60,9 +70,8 @@ export function AppShell({
         </nav>
         <div className="sidebar-spacer" />
         <div className="service-status">
-          <span className="status-dot muted" />
-          <span>Servicio no conectado</span>
-          <span className="demo-tag">DEMO</span>
+          <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
+          <span>{backendAvailable ? 'Backend conectado' : 'Backend no disponible'}</span>
         </div>
         <button
           className={`nav-item ${activePage === 'settings' ? 'active' : ''}`}
@@ -72,17 +81,18 @@ export function AppShell({
           <span>Configuración</span>
         </button>
         <div className="profile">
-          <div className="avatar">JD</div>
+          <div className="avatar">{user.name.slice(0, 2).toUpperCase()}</div>
           <div className="profile-copy">
-            <strong>Usuario local</strong>
-            <span>Sesión sin cuenta</span>
+            <strong>{user.name}</strong>
+            <span>{user.email}</span>
           </div>
           <button
             className="icon-button profile-menu"
-            title="Opciones de perfil"
-            onClick={() => onNavigate('settings')}
+            title="Cerrar sesión"
+            aria-label="Cerrar sesión"
+            onClick={onSignOut}
           >
-            <Icon name="more" size={17} />
+            <Icon name="close" size={17} />
           </button>
         </div>
         <div className="sidebar-version">
@@ -98,8 +108,8 @@ export function AppShell({
           </div>
           <div className="topbar-actions">
             <span className="demo-mode">
-              <span className="status-dot warning" />
-              Modo DEMO
+              <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
+              {backendAvailable ? 'Cuenta conectada' : 'Sin backend'}
             </span>
             <button
               className="icon-button theme-toggle"

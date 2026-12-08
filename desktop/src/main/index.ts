@@ -1,14 +1,154 @@
-import { app, shell, BrowserWindow, ipcMain, type IpcMainInvokeEvent } from 'electron'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  ipcMain,
+  net,
+  protocol,
+  safeStorage,
+  session,
+  type IpcMainInvokeEvent
+} from 'electron'
 import { execFile } from 'node:child_process'
-import { join } from 'path'
-import { pathToFileURL } from 'url'
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { hostname } from 'os'
 import { promisify } from 'node:util'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
+import type { User } from '../renderer/src/types'
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'jremote',
+    privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
+  }
+])
 
 const execFileAsync = promisify(execFile)
+const hasSingleInstanceLock = app.requestSingleInstanceLock()
+let mainWindow: BrowserWindow | null = null
+const authSessionPath = (): string => join(app.getPath('userData'), 'auth-session.bin')
+let pendingOAuthDeepLink =
+  process.argv.map(parseOAuthDeepLink).find((url): url is URL => url !== null) ?? null
+
+if (hasSingleInstanceLock) {
+  app.on('open-url', (event, url) => {
+    event.preventDefault()
+    queueOAuthDeepLink(url)
+  })
+  app.on('second-instance', (_event, commandLine) => {
+    const url = commandLine
+      .map(parseOAuthDeepLink)
+      .find((candidate): candidate is URL => candidate !== null)
+    if (url) queueOAuthDeepLink(url.toString())
+    else mainWindow?.focus()
+  })
+} else {
+  app.quit()
+}
+
+function parseOAuthDeepLink(value: string): URL | null {
+  try {
+    const url = new URL(value)
+    if (
+      url.protocol !== 'jremote:' ||
+      url.host !== 'app' ||
+      url.pathname !== '/index.html' ||
+      (!url.searchParams.has('oauth_code') && !url.searchParams.has('oauth_error'))
+    ) {
+      return null
+    }
+    return url
+  } catch {
+    return null
+  }
+}
+
+function queueOAuthDeepLink(value: string): void {
+  const url = parseOAuthDeepLink(value)
+  if (!url) return
+  if (!app.isReady()) {
+    pendingOAuthDeepLink = url
+    return
+  }
+
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  const target = is.dev && rendererUrl ? new URL(rendererUrl) : url
+  if (is.dev && rendererUrl) target.search = url.search
+  if (!mainWindow || mainWindow.isDestroyed()) createWindow(target.toString())
+  else void mainWindow.loadURL(target.toString())
+  mainWindow?.show()
+  mainWindow?.focus()
+}
+
+function isTrustedRendererOrigin(origin: string | undefined): boolean {
+  if (origin === 'jremote://app') return true
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  return Boolean(is.dev && rendererUrl && origin === new URL(rendererUrl).origin)
+}
+
+function registerSignalingAuthorization(): void {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ['<all_urls>'] },
+    (details, callback) => {
+      const requestUrl = new URL(details.url)
+      const requestProtocol =
+        requestUrl.protocol === 'wss:' || requestUrl.protocol === 'https:'
+          ? 'https:'
+          : requestUrl.protocol === 'ws:' || requestUrl.protocol === 'http:'
+            ? 'http:'
+            : null
+      const requestOrigin = `${requestProtocol}//${requestUrl.host}`
+      const originHeader = Object.entries(details.requestHeaders).find(
+        ([name]) => name.toLowerCase() === 'origin'
+      )?.[1]
+      if (
+        details.resourceType !== 'webSocket' ||
+        requestProtocol === null ||
+        !/\/api\/jremote\/signaling\/[^/]+\/viewer$/.test(requestUrl.pathname) ||
+        (!isTrustedRendererOrigin(details.initiatorOrigin) &&
+          !isTrustedRendererOrigin(originHeader))
+      ) {
+        callback({ requestHeaders: details.requestHeaders })
+        return
+      }
+
+      void loadPersistedAuthSession()
+        .then((authSession) => {
+          const requestHeaders = { ...details.requestHeaders }
+          if (authSession?.accessToken && requestOrigin === authSession.apiOrigin) {
+            for (const name of Object.keys(requestHeaders)) {
+              if (name.toLowerCase() === 'authorization') delete requestHeaders[name]
+            }
+            requestHeaders.Authorization = `Bearer ${authSession.accessToken}`
+          } else {
+            console.error(
+              '[JRemote Desktop] No se adjuntó el token a señalización: no hay sesión guardada o la URL del backend no coincide.'
+            )
+          }
+          callback({ requestHeaders })
+        })
+        .catch((error: unknown) => {
+          console.error(
+            '[JRemote Desktop] No se pudo preparar la autenticación de señalización.',
+            error
+          )
+          callback({ requestHeaders: details.requestHeaders })
+        })
+    }
+  )
+}
+
+function registerProtocolClient(): void {
+  if (process.defaultApp && process.argv[1]) {
+    app.setAsDefaultProtocolClient('jremote', process.execPath, [resolve(process.argv[1])])
+  } else {
+    app.setAsDefaultProtocolClient('jremote')
+  }
+}
 
 function getOperatingSystem(): 'Windows' | 'macOS' | 'Linux' | 'Unknown' {
   if (process.platform === 'win32') return 'Windows'
@@ -20,16 +160,130 @@ function getOperatingSystem(): 'Windows' | 'macOS' | 'Linux' | 'Unknown' {
 function validateIpcSender(event: IpcMainInvokeEvent): void {
   const senderUrl = event.senderFrame?.url
   if (!senderUrl) throw new Error('Solicitud IPC rechazada: no hay marco de origen.')
-  const expectedFileUrl = pathToFileURL(join(__dirname, '../renderer/index.html')).href
-  if (senderUrl === expectedFileUrl) return
+  const parsedSenderUrl = new URL(senderUrl)
+  if (parsedSenderUrl.origin === 'jremote://app' && parsedSenderUrl.pathname === '/index.html')
+    return
 
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
-  if (is.dev && rendererUrl && new URL(senderUrl).origin === new URL(rendererUrl).origin) return
+  if (is.dev && rendererUrl && parsedSenderUrl.origin === new URL(rendererUrl).origin) return
 
   throw new Error('Solicitud IPC rechazada: origen no autorizado.')
 }
 
+interface PersistedAuthSession {
+  accessToken: string | null
+  apiOrigin: string
+  user: User
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function isPersistedAuthSession(value: unknown): value is PersistedAuthSession {
+  if (!isRecord(value) || typeof value.apiOrigin !== 'string') return false
+  let apiUrl: URL
+  try {
+    apiUrl = new URL(value.apiOrigin)
+  } catch {
+    return false
+  }
+  if (
+    !['http:', 'https:'].includes(apiUrl.protocol) ||
+    apiUrl.origin !== value.apiOrigin ||
+    !(value.accessToken === null || typeof value.accessToken === 'string') ||
+    !isRecord(value.user)
+  ) {
+    return false
+  }
+  return (
+    typeof value.user.name === 'string' &&
+    typeof value.user.email === 'string' &&
+    typeof value.user.avatar === 'string'
+  )
+}
+
+async function loadPersistedAuthSession(): Promise<PersistedAuthSession | null> {
+  let encrypted: Buffer
+  try {
+    encrypted = await readFile(authSessionPath())
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return null
+    }
+    throw error
+  }
+  if (!safeStorage.isEncryptionAvailable()) {
+    throw new Error('El almacenamiento cifrado de Electron no está disponible.')
+  }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(safeStorage.decryptString(encrypted)) as unknown
+  } catch (cause) {
+    throw new Error('No se pudo descifrar la sesión guardada de JRemote.', { cause })
+  }
+  if (!isPersistedAuthSession(parsed)) {
+    throw new Error('La sesión guardada de JRemote tiene un formato no válido.')
+  }
+  return parsed
+}
+
+function registerAppProtocol(): void {
+  const rendererRoot = resolve(__dirname, '../renderer')
+  protocol.handle('jremote', (request) => {
+    const url = new URL(request.url)
+    if (url.host !== 'app' || request.method !== 'GET') {
+      return new Response('No encontrado.', { status: 404 })
+    }
+
+    let pathname: string
+    try {
+      pathname = decodeURIComponent(url.pathname)
+    } catch {
+      return new Response('Ruta no válida.', { status: 400 })
+    }
+    const filePath = resolve(rendererRoot, `.${pathname}`)
+    if (filePath !== rendererRoot && !filePath.startsWith(`${rendererRoot}${sep}`)) {
+      return new Response('Ruta no autorizada.', { status: 403 })
+    }
+    return net.fetch(pathToFileURL(filePath).toString())
+  })
+}
+
 function registerIpcHandlers(): void {
+  ipcMain.handle('jremote:auth-session-load', async (event) => {
+    validateIpcSender(event)
+    return loadPersistedAuthSession()
+  })
+
+  ipcMain.handle('jremote:auth-session-save', async (event, value: unknown) => {
+    validateIpcSender(event)
+    if (!isPersistedAuthSession(value)) {
+      throw new Error('No se puede guardar una sesión de JRemote con datos no válidos.')
+    }
+    if (!safeStorage.isEncryptionAvailable()) {
+      throw new Error('El almacenamiento cifrado de Electron no está disponible.')
+    }
+    const path = authSessionPath()
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+    await writeFile(path, safeStorage.encryptString(JSON.stringify(value)), { mode: 0o600 })
+    await chmod(path, 0o600)
+  })
+
+  ipcMain.handle('jremote:auth-session-clear', async (event) => {
+    validateIpcSender(event)
+    await rm(authSessionPath(), { force: true })
+    for (const name of ['LUNA_SESSION', 'auth_token']) {
+      const cookies = await session.defaultSession.cookies.get({ name })
+      for (const cookie of cookies) {
+        if (!cookie.domain)
+          throw new Error(`No se pudo borrar la cookie ${cookie.name}: falta el dominio.`)
+        const cookieUrl = `${cookie.secure ? 'https' : 'http'}://${cookie.domain.replace(/^\./, '')}${cookie.path}`
+        await session.defaultSession.cookies.remove(cookieUrl, cookie.name)
+      }
+    }
+  })
+
   ipcMain.handle('jremote:device-info', (event) => {
     validateIpcSender(event)
     return {
@@ -76,8 +330,8 @@ function registerIpcHandlers(): void {
   })
 }
 
-function createWindow(): void {
-  const mainWindow = new BrowserWindow({
+function createWindow(initialUrl?: string): void {
+  const window = new BrowserWindow({
     width: 1280,
     height: 850,
     minWidth: 760,
@@ -92,12 +346,18 @@ function createWindow(): void {
       sandbox: true
     }
   })
+  mainWindow = window
 
-  mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+  window.on('ready-to-show', () => {
+    window.show()
+  })
+  window.on('closed', () => {
+    if (mainWindow === window) {
+      mainWindow = null
+    }
   })
 
-  mainWindow.webContents.setWindowOpenHandler((details) => {
+  window.webContents.setWindowOpenHandler((details) => {
     const url = new URL(details.url)
     if (url.protocol === 'https:' || url.protocol === 'http:') {
       void shell.openExternal(details.url)
@@ -105,23 +365,28 @@ function createWindow(): void {
     return { action: 'deny' }
   })
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
-  } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
-  }
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  const targetUrl = initialUrl ?? (is.dev && rendererUrl ? rendererUrl : 'jremote://app/index.html')
+  void window.loadURL(targetUrl).catch((error: unknown) => {
+    console.error('[JRemote Desktop] No se pudo cargar el renderer.', error)
+  })
 }
 
 app.whenReady().then(() => {
+  if (!hasSingleInstanceLock) return
   electronApp.setAppUserModelId('com.jremote.app')
   autoUpdater.autoDownload = false
+  registerProtocolClient()
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
   })
 
   registerIpcHandlers()
-  createWindow()
+  registerSignalingAuthorization()
+  registerAppProtocol()
+  createWindow(pendingOAuthDeepLink ? getDeepLinkTarget(pendingOAuthDeepLink) : undefined)
+  pendingOAuthDeepLink = null
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
@@ -131,3 +396,11 @@ app.whenReady().then(() => {
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit()
 })
+
+function getDeepLinkTarget(url: URL): string {
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  if (!is.dev || !rendererUrl) return url.toString()
+  const target = new URL(rendererUrl)
+  target.search = url.search
+  return target.toString()
+}

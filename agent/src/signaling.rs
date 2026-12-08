@@ -2,11 +2,14 @@ use std::{
     collections::HashSet,
     hash::{Hash, Hasher},
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(target_os = "linux")]
+use std::os::unix::fs::PermissionsExt;
 
 use bytes::{BufMut, BytesMut};
 use futures_util::{SinkExt, StreamExt};
@@ -60,6 +63,231 @@ use crate::{
 };
 
 const SESSION_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const MAX_AGENT_PROGRESS_EVENTS: usize = 64;
+
+#[derive(Clone)]
+struct AgentProgress {
+    started_at: Instant,
+    sequence: Arc<AtomicU64>,
+    events: Arc<Mutex<Vec<(u64, String)>>>,
+}
+
+impl AgentProgress {
+    fn new() -> Self {
+        Self {
+            started_at: Instant::now(),
+            sequence: Arc::new(AtomicU64::new(0)),
+            events: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn record(&self, stage: &str, status: &str, message: &str, details: Value) {
+        let mut events = self
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let elapsed_ms = self
+            .started_at
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        let payload = json!({
+            "type": "agent-progress",
+            "version": 1,
+            "sequence": sequence,
+            "stage": stage,
+            "status": status,
+            "message": message,
+            "elapsedMs": elapsed_ms,
+            "details": details
+        })
+        .to_string();
+        events.push((sequence, payload));
+        if events.len() > MAX_AGENT_PROGRESS_EVENTS {
+            events.remove(0);
+        }
+    }
+
+    fn events_after(&self, sequence: u64) -> Vec<(u64, String)> {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(event_sequence, _)| *event_sequence > sequence)
+            .cloned()
+            .collect()
+    }
+}
+
+fn agent_environment_payload() -> Value {
+    let operating_system = match std::env::consts::OS {
+        "windows" => "Windows",
+        "macos" => "macOS",
+        "linux" => "Linux",
+        _ => "Otro",
+    };
+    let os_name = sysinfo::System::name().unwrap_or_else(|| operating_system.to_owned());
+    let session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    json!({
+        "operatingSystem": operating_system,
+        "osName": os_name,
+        "osVersion": sysinfo::System::os_version(),
+        "sessionType": session_type
+    })
+}
+
+fn access_capabilities_payload(
+    portal_status: &str,
+    portal_detail: Option<&str>,
+    capture_provider: Option<&str>,
+) -> Value {
+    let environment = agent_environment_payload();
+    #[cfg(target_os = "linux")]
+    let (screen_locked, login_session_active, system_suspended, display_power_save_mode) = {
+        let session = crate::session_state::snapshot();
+        (
+            session.locked,
+            session.login_session_active,
+            session.suspended,
+            session.display_power_save_mode,
+        )
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (screen_locked, login_session_active, system_suspended, display_power_save_mode): (
+        Option<bool>,
+        Option<bool>,
+        Option<bool>,
+        Option<i32>,
+    ) = (None, None, None, None);
+
+    #[cfg(target_os = "linux")]
+    let rdp_component_detected = executable_in_path("grdctl");
+    #[cfg(not(target_os = "linux"))]
+    let rdp_component_detected = false;
+
+    let portal_status = if cfg!(target_os = "linux") {
+        if portal_status == "ready"
+            && capture_provider.is_some_and(|provider| provider != "xdg-desktop-portal/pipewire")
+        {
+            "not-selected"
+        } else {
+            portal_status
+        }
+    } else {
+        "unsupported"
+    };
+    let portal_detail = if portal_status == "not-selected" {
+        Some("CaptureManager seleccionó otro proveedor; XDG Portal no se utilizó.")
+    } else if portal_status == "unsupported" && !cfg!(target_os = "linux") {
+        Some("XDG Desktop Portal solo está disponible en Linux.")
+    } else {
+        portal_detail
+    };
+    let portal_detail =
+        portal_detail.unwrap_or("Esperando el resultado de la comprobación XDG Portal.");
+    let gnome_detail = "JRemote no tiene una integración GNOME/Mutter soportada para capturar o controlar la pantalla bloqueada.";
+    let rdp_status = if !cfg!(target_os = "linux") {
+        "unsupported"
+    } else if rdp_component_detected {
+        "detected"
+    } else {
+        "not-detected"
+    };
+    let rdp_configuration = if rdp_component_detected {
+        "unknown"
+    } else {
+        "not-detected"
+    };
+    let rdp_detail = if !cfg!(target_os = "linux") {
+        "GNOME Remote Desktop no está disponible en este sistema operativo."
+    } else if rdp_component_detected {
+        "Se detectó grdctl; JRemote no inspecciona credenciales ni confirma si el modo está configurado."
+    } else {
+        "No se detectó grdctl en PATH. La configuración de RDP no se ha comprobado."
+    };
+
+    json!({
+        "type": "access-capabilities",
+        "version": 1,
+        "host": {
+            "operatingSystem": environment["operatingSystem"],
+            "osName": environment["osName"],
+            "osVersion": environment["osVersion"],
+            "sessionType": environment["sessionType"],
+            "screenLocked": screen_locked,
+            "loginSessionActive": login_session_active,
+            "systemSuspended": system_suspended,
+            "displayPowerSaveMode": display_power_save_mode
+        },
+        "methods": {
+            "xdgPortal": {
+                "status": portal_status,
+                "startable": false,
+                "detail": bounded_detail(portal_detail.to_owned()),
+                "captureProvider": capture_provider
+            },
+            "gnomeMutter": {
+                "status": "unsupported",
+                "configured": false,
+                "startable": false,
+                "detail": gnome_detail
+            },
+            "rdp": {
+                "componentStatus": rdp_status,
+                "configuration": rdp_configuration,
+                "detail": rdp_detail,
+                "desktopSharing": {
+                    "componentStatus": rdp_status,
+                    "configuration": rdp_configuration,
+                    "transportImplemented": false,
+                    "startable": false
+                },
+                "remoteLogin": {
+                    "componentStatus": rdp_status,
+                    "configuration": rdp_configuration,
+                    "transportImplemented": false,
+                    "startable": false
+                },
+                "headless": {
+                    "componentStatus": rdp_status,
+                    "configuration": rdp_configuration,
+                    "transportImplemented": false,
+                    "startable": false
+                }
+            }
+        }
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn executable_in_path(executable: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|path| {
+        std::env::split_paths(&path).any(|directory| {
+            std::fs::metadata(directory.join(executable)).is_ok_and(|metadata| {
+                metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
+            })
+        })
+    })
+}
+
+async fn announce_access_capabilities(
+    channel: &Arc<dyn DataChannel>,
+    session_id: &str,
+    portal_status: &str,
+    portal_detail: Option<&str>,
+    capture_provider: Option<&str>,
+) {
+    let payload =
+        access_capabilities_payload(portal_status, portal_detail, capture_provider).to_string();
+    if let Err(error) = channel.send_text(&payload).await {
+        warn!(
+            session_id,
+            reason = %error,
+            "No se pudo enviar el inventario de métodos de acceso al visor."
+        );
+    }
+}
 
 pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfig) -> Result<()> {
     let (finished_tx, mut finished_rx) = mpsc::unbounded_channel::<String>();
@@ -119,6 +347,19 @@ async fn run_session(
     config: AgentConfig,
     session_id: String,
 ) -> Result<()> {
+    let progress = AgentProgress::new();
+    progress.record(
+        "agent-session",
+        "started",
+        "El agente recibió la solicitud de sesión.",
+        json!({}),
+    );
+    progress.record(
+        "agent-environment",
+        "completed",
+        "Sistema operativo del agente detectado.",
+        agent_environment_payload(),
+    );
     let url = client
         .signaling_url(&session_id, "agent")
         .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
@@ -136,6 +377,12 @@ async fn run_session(
     let (websocket, _) = connect_async(request)
         .await
         .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
+    progress.record(
+        "backend-signaling",
+        "completed",
+        "El agente conectó su WebSocket de señalización con el backend.",
+        json!({ "transport": "websocket" }),
+    );
     info!(
         session_id,
         role = "agent",
@@ -184,6 +431,12 @@ async fn run_session(
                 match signal.get("type").and_then(Value::as_str) {
                     Some("offer") => {
                         info!(session_id, "Oferta WebRTC recibida del visor.");
+                        progress.record(
+                            "webrtc-offer",
+                            "completed",
+                            "El agente recibió la oferta WebRTC del visor.",
+                            json!({}),
+                        );
                         let description = signal.get("description").ok_or_else(|| {
                             AgentError::RemoteSession(
                                 "La oferta WebRTC no contiene una descripción.".to_owned(),
@@ -221,8 +474,15 @@ async fn run_session(
                             outbound_tx.clone(),
                             config.audio_bitrate_bps,
                             Arc::clone(&control_authorized),
+                            progress.clone(),
                         )
                         .await?;
+                        progress.record(
+                            "webrtc-peer",
+                            "active",
+                            "PeerConnection del agente creada; aplicando la oferta.",
+                            json!({}),
+                        );
                         info!(
                             session_id,
                             "PeerConnection creado; aplicando oferta remota."
@@ -233,6 +493,12 @@ async fn run_session(
                             .set_remote_description(offer)
                             .await
                             .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
+                        progress.record(
+                            "webrtc-offer",
+                            "completed",
+                            "La oferta del visor quedó aplicada en el agente.",
+                            json!({}),
+                        );
                         for candidate in pending_candidates.drain(..) {
                             next_peer
                                 .add_ice_candidate(candidate)
@@ -265,6 +531,14 @@ async fn run_session(
                                 .iter()
                                 .any(|codec| codec.to_ascii_lowercase().starts_with("h264/")),
                             "Respuesta SDP preparada; ICE continúa mediante trickle."
+                        );
+                        progress.record(
+                            "webrtc-answer",
+                            "completed",
+                            "El agente preparó la respuesta SDP; ICE continúa negociándose.",
+                            json!({
+                                "videoCodecs": negotiated_video_codecs
+                            }),
                         );
                         peer = Some(next_peer);
                         let answer = json!({
@@ -302,6 +576,18 @@ async fn run_session(
                         break;
                     }
                     Some("ready") => {
+                        progress.record(
+                            "agent-session",
+                            "completed",
+                            "El agente confirmó que la sesión remota está lista para negociar WebRTC.",
+                            json!({}),
+                        );
+                        progress.record(
+                            "agent-pairing",
+                            "completed",
+                            "El backend confirmó el emparejamiento entre visor y agente.",
+                            json!({}),
+                        );
                         info!(
                             session_id,
                             "El backend confirmó que visor y agente están emparejados."
@@ -428,6 +714,7 @@ async fn create_peer(
     outbound: OutboundSender,
     audio_bitrate_bps: u32,
     control_authorized: Arc<AtomicBool>,
+    progress: AgentProgress,
 ) -> Result<Box<dyn PeerConnection>> {
     let (estimator, target_bitrate) =
         ReportingEstimator::new(Gcc::new(4_000_000.0, 300_000.0, 8_000_000.0));
@@ -471,6 +758,7 @@ async fn create_peer(
         remote_input_hub: Arc::new(remote_input::RemoteInputHub::new()),
         audio_bitrate_bps,
         control_authorized,
+        progress,
     });
     let handler: Arc<dyn PeerConnectionEventHandler> = session_handler.clone();
     let configuration = RTCConfigurationBuilder::default()
@@ -615,6 +903,7 @@ fn sdp_video_codecs(sdp: &str) -> Vec<String> {
 struct SessionPeerHandler {
     session_id: String,
     outbound: OutboundSender,
+    progress: AgentProgress,
     video_session: OnceLock<VideoSession>,
     #[cfg(target_os = "linux")]
     audio_session: OnceLock<AudioSession>,
@@ -736,6 +1025,21 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
 
     async fn on_ice_connection_state_change(&self, state: RTCIceConnectionState) {
         info!(session_id = %self.session_id, state = ?state, "Cambio de estado ICE.");
+        let state_name = format!("{state:?}");
+        let normalized_state = state_name.to_ascii_lowercase();
+        let status = match normalized_state.as_str() {
+            "connected" | "completed" => "completed",
+            "failed" => "error",
+            "disconnected" | "closed" => "warning",
+            "checking" => "active",
+            _ => "info",
+        };
+        self.progress.record(
+            "ice-connectivity",
+            status,
+            &format!("ICE del agente: {state_name}."),
+            json!({ "state": state_name }),
+        );
     }
 
     async fn on_ice_gathering_state_change(&self, state: RTCIceGatheringState) {
@@ -744,6 +1048,7 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
 
     async fn on_connection_state_change(&self, state: RTCPeerConnectionState) {
         info!(session_id = %self.session_id, state = ?state, "Cambio de estado del PeerConnection.");
+        let state_name = format!("{state:?}");
         let payload = match state {
             RTCPeerConnectionState::Connected => Some(json!({
                 "type": "peer-state",
@@ -758,6 +1063,37 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             })),
             _ => None,
         };
+        match state {
+            RTCPeerConnectionState::Connected => {
+                self.progress.record(
+                    "webrtc-peer",
+                    "completed",
+                    "La PeerConnection del agente está conectada.",
+                    json!({ "state": state_name }),
+                );
+                self.progress.record(
+                    "webrtc-peer-state",
+                    "completed",
+                    "La PeerConnection del agente está conectada.",
+                    json!({ "state": state_name }),
+                );
+            }
+            RTCPeerConnectionState::Failed => {
+                self.progress.record(
+                    "webrtc-peer",
+                    "error",
+                    "La PeerConnection del agente falló.",
+                    json!({ "state": state_name }),
+                );
+                self.progress.record(
+                    "webrtc-peer-state",
+                    "error",
+                    "La PeerConnection del agente falló.",
+                    json!({ "state": state_name }),
+                );
+            }
+            _ => {}
+        }
         if let Some(payload) = payload {
             if let Err(error) = queue_signal(&self.outbound, payload.to_string()) {
                 warn!(
@@ -801,6 +1137,7 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
         }
         let session_id = self.session_id.clone();
         let outbound = self.outbound.clone();
+        let progress = self.progress.clone();
         let video_session = self.video_session.get().cloned();
         let control_authorized = Arc::clone(&self.control_authorized);
         #[cfg(target_os = "linux")]
@@ -828,13 +1165,18 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
                 });
                 (stop_tx, audio_task)
             };
+            #[cfg(target_os = "linux")]
+            let mut audio_stop_tx = Some(audio_stop_tx);
             if let Err(error) = send_screen(
                 channel,
                 &session_id,
                 video_session,
                 control_authorized,
+                progress,
                 #[cfg(target_os = "linux")]
                 remote_input_hub,
+                #[cfg(target_os = "linux")]
+                &mut audio_stop_tx,
             )
             .await
             {
@@ -855,7 +1197,9 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             }
             #[cfg(target_os = "linux")]
             {
-                let _ = audio_stop_tx.send(());
+                if let Some(stop_tx) = audio_stop_tx.take() {
+                    let _ = stop_tx.send(());
+                }
                 if let Err(error) = audio_task.await {
                     warn!(session_id, reason = %error, "Falló la tarea de audio del sistema.");
                 }
@@ -1024,7 +1368,9 @@ async fn send_screen(
     session_id: &str,
     video_session: Option<VideoSession>,
     control_authorized: Arc<AtomicBool>,
+    progress: AgentProgress,
     #[cfg(target_os = "linux")] remote_input_hub: Arc<remote_input::RemoteInputHub>,
+    #[cfg(target_os = "linux")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
 ) -> std::result::Result<(), String> {
     let label = channel.label().await.map_err(|error| error.to_string())?;
     info!(session_id, channel_label = %label, "Validando canal de datos de pantalla.");
@@ -1032,12 +1378,90 @@ async fn send_screen(
         return Err("Canal de datos remoto no reconocido.".to_owned());
     }
 
-    let capture = CaptureManager::initialize().await?;
+    wait_for_screen_channel_open(&channel, session_id).await?;
+    #[cfg(target_os = "linux")]
+    crate::session_state::refresh_login_session_state().await;
+    let mut last_progress_sequence = 0;
+    progress.record(
+        "screen-data-channel",
+        "completed",
+        "El canal de pantalla WebRTC quedó abierto en el agente.",
+        json!({}),
+    );
+    flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
+    announce_access_capabilities(
+        &channel,
+        session_id,
+        if cfg!(target_os = "linux") {
+            "checking"
+        } else {
+            "unsupported"
+        },
+        None,
+        None,
+    )
+    .await;
+    progress.record(
+        "capture-manager",
+        "active",
+        "CaptureManager está eligiendo e inicializando el proveedor de pantalla.",
+        json!({}),
+    );
+    flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
+    let capture = match CaptureManager::initialize().await {
+        Ok(capture) => capture,
+        Err(error) => {
+            progress.record(
+                "capture-manager",
+                "error",
+                &format!("CaptureManager no pudo iniciar la captura: {error}"),
+                json!({ "captureProvider": "unknown" }),
+            );
+            flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id)
+                .await;
+            announce_access_capabilities(&channel, session_id, "unavailable", Some(&error), None)
+                .await;
+            #[cfg(target_os = "linux")]
+            if let Some(stop_tx) = audio_stop_tx.take() {
+                let _ = stop_tx.send(());
+            }
+            return wait_for_screen_channel_close(&channel, session_id).await;
+        }
+    };
+    let provider = capture.provider_name();
+    announce_access_capabilities(
+        &channel,
+        session_id,
+        "ready",
+        Some("CaptureManager inicializó correctamente la captura de pantalla."),
+        Some(provider),
+    )
+    .await;
+    let provider_label = match provider {
+        "xdg-desktop-portal/pipewire" => "PipeWire (XDG Desktop Portal)",
+        "xcap" => "XCap",
+        other => other,
+    };
     info!(
         session_id,
-        provider = capture.provider_name(),
-        "Proveedor de captura de pantalla seleccionado."
+        provider, "Proveedor de captura de pantalla seleccionado."
     );
+    progress.record(
+        "capture-provider",
+        "completed",
+        &format!("CaptureManager eligió {provider_label}."),
+        json!({
+            "captureProvider": provider,
+            "captureProviderLabel": provider_label
+        }),
+    );
+    progress.record(
+        "capture-manager",
+        "completed",
+        "CaptureManager quedó inicializado con el proveedor elegido.",
+        json!({ "captureProvider": provider }),
+    );
+    flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
     #[cfg(target_os = "linux")]
     {
         send_screen_linux(
@@ -1046,6 +1470,8 @@ async fn send_screen(
             capture,
             video_session,
             control_authorized,
+            progress,
+            last_progress_sequence,
             remote_input_hub,
         )
         .await
@@ -1054,7 +1480,82 @@ async fn send_screen(
     {
         let _ = video_session;
         let _ = control_authorized;
-        send_screen_jpeg(channel, session_id, capture).await
+        send_screen_jpeg(
+            channel,
+            session_id,
+            capture,
+            progress,
+            last_progress_sequence,
+        )
+        .await
+    }
+}
+
+async fn wait_for_screen_channel_open(
+    channel: &Arc<dyn DataChannel>,
+    session_id: &str,
+) -> std::result::Result<(), String> {
+    loop {
+        match channel.poll().await {
+            Some(DataChannelEvent::OnOpen) => return Ok(()),
+            Some(DataChannelEvent::OnClose) | None => {
+                return Err("El canal de pantalla se cerró antes de abrirse.".to_owned());
+            }
+            Some(DataChannelEvent::OnError) => {
+                return Err("El canal de pantalla falló antes de abrirse.".to_owned());
+            }
+            Some(DataChannelEvent::OnMessage(_)) => {}
+            _ => {}
+        }
+        debug!(
+            session_id,
+            "Esperando apertura del canal de pantalla WebRTC."
+        );
+    }
+}
+
+async fn wait_for_screen_channel_close(
+    channel: &Arc<dyn DataChannel>,
+    session_id: &str,
+) -> std::result::Result<(), String> {
+    loop {
+        match channel.poll().await {
+            Some(DataChannelEvent::OnClose) | None => {
+                info!(
+                    session_id,
+                    "Se cerró el canal de pantalla mientras la captura no estaba disponible."
+                );
+                return Ok(());
+            }
+            Some(DataChannelEvent::OnError) => {
+                return Err(
+                    "El canal de pantalla falló mientras la captura no estaba disponible."
+                        .to_owned(),
+                );
+            }
+            Some(DataChannelEvent::OnMessage(_)) => {}
+            _ => {}
+        }
+    }
+}
+
+async fn flush_agent_progress(
+    channel: &Arc<dyn DataChannel>,
+    progress: &AgentProgress,
+    last_sequence: &mut u64,
+    session_id: &str,
+) {
+    for (sequence, payload) in progress.events_after(*last_sequence) {
+        *last_sequence = sequence;
+        if let Err(error) = channel.send_text(&payload).await {
+            warn!(
+                session_id,
+                sequence,
+                reason = %error,
+                "No se pudo enviar un evento de progreso del agente."
+            );
+            break;
+        }
     }
 }
 
@@ -1063,15 +1564,36 @@ async fn send_screen_jpeg(
     channel: Arc<dyn DataChannel>,
     session_id: &str,
     mut capture: CaptureManager,
+    progress: AgentProgress,
+    mut last_progress_sequence: u64,
 ) -> std::result::Result<(), String> {
     let mut ticker = interval(Duration::from_millis(250));
+    let mut progress_ticker = interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let mut opened = false;
+    progress_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut opened = true;
     let mut frame_id = 0_u32;
     let mut consecutive_capture_errors = 0_u8;
+    let mut reported_first_capture_frame = false;
+    progress.record(
+        "screen-capture",
+        "active",
+        "El agente inició la captura de frames con el proveedor seleccionado.",
+        json!({ "captureProvider": capture.provider_name() }),
+    );
+    flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
 
     let result = loop {
         tokio::select! {
+            _ = progress_ticker.tick() => {
+                flush_agent_progress(
+                    &channel,
+                    &progress,
+                    &mut last_progress_sequence,
+                    session_id,
+                )
+                .await;
+            }
             event = channel.poll() => {
                 match event {
                     Some(DataChannelEvent::OnOpen) => {
@@ -1092,6 +1614,14 @@ async fn send_screen_jpeg(
             _ = ticker.tick(), if opened => {
                 let jpeg = match capture.next_jpeg().await {
                     Ok(jpeg) => {
+                        if consecutive_capture_errors > 0 {
+                            progress.record(
+                                "screen-capture",
+                                "completed",
+                                "El proveedor volvió a entregar un frame de captura.",
+                                json!({ "captureProvider": capture.provider_name() }),
+                            );
+                        }
                         consecutive_capture_errors = 0;
                         jpeg
                     }
@@ -1104,6 +1634,21 @@ async fn send_screen_jpeg(
                             reason = %error,
                             "Falló un frame; se conserva el proveedor y se reintentará."
                         );
+                        if consecutive_capture_errors == 1 {
+                            progress.record(
+                                "screen-capture",
+                                "warning",
+                                &format!("El proveedor no entregó un frame: {error}"),
+                                json!({ "captureProvider": capture.provider_name() }),
+                            );
+                            flush_agent_progress(
+                                &channel,
+                                &progress,
+                                &mut last_progress_sequence,
+                                session_id,
+                            )
+                            .await;
+                        }
                         if consecutive_capture_errors >= 20 {
                             break Err(format!(
                                 "El proveedor {} falló 20 capturas consecutivas: {error}",
@@ -1113,8 +1658,49 @@ async fn send_screen_jpeg(
                         continue;
                     }
                 };
+                flush_agent_progress(
+                    &channel,
+                    &progress,
+                    &mut last_progress_sequence,
+                    session_id,
+                )
+                .await;
+                if !reported_first_capture_frame {
+                    reported_first_capture_frame = true;
+                    progress.record(
+                        "screen-capture",
+                        "completed",
+                        "El proveedor entregó un frame; la captura quedó confirmada por el agente.",
+                        json!({ "captureProvider": capture.provider_name() }),
+                    );
+                    flush_agent_progress(
+                        &channel,
+                        &progress,
+                        &mut last_progress_sequence,
+                        session_id,
+                    )
+                    .await;
+                }
                 if let Err(error) = send_frame(&channel, frame_id, &jpeg).await {
                     break Err(format!("Envío del frame {frame_id} fallido: {error}"));
+                }
+                if frame_id == 0 {
+                    progress.record(
+                        "first-frame-sent",
+                        "completed",
+                        "El agente envió el primer frame de pantalla por WebRTC.",
+                        json!({
+                            "captureProvider": capture.provider_name(),
+                            "transport": "data-channel/jpeg"
+                        }),
+                    );
+                    flush_agent_progress(
+                        &channel,
+                        &progress,
+                        &mut last_progress_sequence,
+                        session_id,
+                    )
+                    .await;
                 }
                 if frame_id == 0 || frame_id % 100 == 0 {
                     info!(
@@ -1139,17 +1725,22 @@ async fn send_screen_linux(
     mut capture: CaptureManager,
     video_session: Option<VideoSession>,
     control_authorized: Arc<AtomicBool>,
+    progress: AgentProgress,
+    mut last_progress_sequence: u64,
     remote_input_hub: Arc<remote_input::RemoteInputHub>,
 ) -> std::result::Result<(), String> {
     use crate::video::{H264Encoder, VideoProfile, VideoSettings};
 
     let mut profile = VideoSettings::default();
     let mut ticker = interval(Duration::from_secs_f64(1.0 / f64::from(profile.fps())));
+    let mut progress_ticker = interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    progress_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut current_capture_fps = profile.fps();
-    let mut opened = false;
+    let mut opened = true;
     let mut frame_id = 0_u32;
     let mut consecutive_capture_errors = 0_u8;
+    let mut reported_first_capture_frame = false;
     let mut encoder_attempted = false;
     let mut input_dimensions = None;
     let (input_tx, input_rx) = mpsc::channel(64);
@@ -1179,6 +1770,7 @@ async fn send_screen_linux(
     let mut current_bitrate_bps = 0;
     let mut jpeg_fallback_requested = false;
     let mut video_failure_reason: Option<String> = None;
+    let mut reported_first_media = false;
     let (encoder_error_tx, mut encoder_error_rx) = mpsc::unbounded_channel::<String>();
     let metrics = Arc::new(VideoMetrics::default());
     let mut capture_count = 0_u64;
@@ -1199,9 +1791,38 @@ async fn send_screen_linux(
     if let Some(pid) = process_pid {
         process_metrics_system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
     }
+    progress.record(
+        "screen-capture",
+        "active",
+        "El agente inició la captura con el proveedor seleccionado.",
+        json!({ "captureProvider": capture.provider_name() }),
+    );
+    if let Some(state) = portal_persistence_status {
+        let payload = json!({
+            "type": "portal-persistence-status",
+            "state": state
+        });
+        if let Err(error) = channel.send_text(&payload.to_string()).await {
+            warn!(
+                session_id,
+                reason = %error,
+                "No se pudo informar el estado de persistencia del portal al visor."
+            );
+        }
+    }
+    flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
 
     let result = loop {
         tokio::select! {
+            _ = progress_ticker.tick() => {
+                flush_agent_progress(
+                    &channel,
+                    &progress,
+                    &mut last_progress_sequence,
+                    session_id,
+                )
+                .await;
+            }
             event = channel.poll() => {
                 match event {
                     Some(DataChannelEvent::OnOpen) => {
@@ -1281,6 +1902,19 @@ async fn send_screen_linux(
                                                 reason = video_failure_reason.as_deref().unwrap_or("fallo H.264"),
                                                 "El visor habilitó explícitamente el transporte JPEG de compatibilidad."
                                             );
+                                            progress.record(
+                                                "video-transport",
+                                                "warning",
+                                                "El visor eligió el transporte JPEG de compatibilidad.",
+                                                json!({ "transport": "data-channel/jpeg" }),
+                                            );
+                                            flush_agent_progress(
+                                                &channel,
+                                                &progress,
+                                                &mut last_progress_sequence,
+                                                session_id,
+                                            )
+                                            .await;
                                             announce_video_mode(
                                                 &channel,
                                                 json!({
@@ -1490,6 +2124,22 @@ async fn send_screen_linux(
                         consecutive_capture_errors = 0;
                         capture_recovery_attempts = 0;
                         if capture_recovering {
+                            progress.record(
+                                "capture-recovery",
+                                "completed",
+                                "El agente volvió a recibir frames después de recuperar la captura.",
+                                json!({
+                                    "captureProvider": capture.provider_name(),
+                                    "recoveryMs": capture.diagnostics().last_recovery_ms
+                                }),
+                            );
+                            flush_agent_progress(
+                                &channel,
+                                &progress,
+                                &mut last_progress_sequence,
+                                session_id,
+                            )
+                            .await;
                             announce_video_mode(
                                 &channel,
                                 json!({
@@ -1517,6 +2167,25 @@ async fn send_screen_linux(
                             "Falló un frame; se conserva el proveedor y se reintentará."
                         );
                         if portal_capture {
+                            if !capture_recovering {
+                                progress.record(
+                                    "capture-recovery",
+                                    "active",
+                                    "PipeWire dejó de entregar un frame; el agente conserva WebRTC e intenta recuperar la captura.",
+                                    json!({
+                                        "captureProvider": capture.provider_name(),
+                                        "attempt": capture_recovery_attempts.saturating_add(1),
+                                        "reason": error
+                                    }),
+                                );
+                                flush_agent_progress(
+                                    &channel,
+                                    &progress,
+                                    &mut last_progress_sequence,
+                                    session_id,
+                                )
+                                .await;
+                            }
                             announce_video_mode(
                                 &channel,
                                 json!({
@@ -1540,6 +2209,19 @@ async fn send_screen_linux(
                                     .is_some_and(|access| access.session_closed());
                                 if closed {
                                     if consecutive_capture_errors == 3 {
+                                        progress.record(
+                                            "capture-recovery",
+                                            "error",
+                                            "El portal cerró la sesión autorizada; la captura no puede reanudarse en esta sesión.",
+                                            json!({ "captureProvider": capture.provider_name() }),
+                                        );
+                                        flush_agent_progress(
+                                            &channel,
+                                            &progress,
+                                            &mut last_progress_sequence,
+                                            session_id,
+                                        )
+                                        .await;
                                         announce_video_mode(
                                             &channel,
                                             json!({
@@ -1572,9 +2254,24 @@ async fn send_screen_linux(
                                                 attempt = capture_recovery_attempts,
                                                 "Se reinició el stream PipeWire sin cerrar WebRTC."
                                             );
+                                            progress.record(
+                                                "capture-recovery",
+                                                "active",
+                                                "El agente reabrió PipeWire; espera el primer frame para confirmar la recuperación.",
+                                                json!({
+                                                    "captureProvider": capture.provider_name(),
+                                                    "attempt": capture_recovery_attempts
+                                                }),
+                                            );
                                         }
                                         Ok(Ok(false)) => {
                                             warn!(session_id, "El proveedor no ofrece recuperación de captura.");
+                                            progress.record(
+                                                "capture-recovery",
+                                                "warning",
+                                                "El proveedor actual no ofrece recuperación automática de captura.",
+                                                json!({ "captureProvider": capture.provider_name() }),
+                                            );
                                         }
                                         Ok(Err(recovery_error)) => warn!(
                                             session_id,
@@ -1590,6 +2287,13 @@ async fn send_screen_linux(
                                     }
                                     capture_recovery_deadline = Instant::now()
                                         + capture_recovery_delay(capture_recovery_attempts);
+                                    flush_agent_progress(
+                                        &channel,
+                                        &progress,
+                                        &mut last_progress_sequence,
+                                        session_id,
+                                    )
+                                    .await;
                                 }
                             }
                             continue;
@@ -1604,6 +2308,22 @@ async fn send_screen_linux(
                     }
                 };
                 let capture_elapsed = capture_started.elapsed();
+                if !reported_first_capture_frame {
+                    reported_first_capture_frame = true;
+                    progress.record(
+                        "screen-capture",
+                        "completed",
+                        "El proveedor entregó un frame; la captura quedó confirmada por el agente.",
+                        json!({ "captureProvider": capture.provider_name() }),
+                    );
+                    flush_agent_progress(
+                        &channel,
+                        &progress,
+                        &mut last_progress_sequence,
+                        session_id,
+                    )
+                    .await;
+                }
                 capture_count += 1;
                 frame_wait_time_ns = frame_wait_time_ns
                     .saturating_add(capture_elapsed.as_nanos().min(u64::MAX as u128) as u64);
@@ -1648,6 +2368,27 @@ async fn send_screen_linux(
                             encoder_stop = Some(next_stop);
                             encoder_task = Some(next_task);
                             encoder_attempted = true;
+                            let encoder_name = encoder
+                                .as_ref()
+                                .map(|value| value.factory())
+                                .unwrap_or("desconocido");
+                            progress.record(
+                                "video-encoder",
+                                "completed",
+                                &format!("El agente seleccionó el encoder H.264 {encoder_name}."),
+                                json!({
+                                    "encoder": encoder_name,
+                                    "captureProvider": capture.provider_name(),
+                                    "transport": "webrtc/rtp"
+                                }),
+                            );
+                            flush_agent_progress(
+                                &channel,
+                                &progress,
+                                &mut last_progress_sequence,
+                                session_id,
+                            )
+                            .await;
                             announce_video_mode(
                                 &channel,
                                 json!({
@@ -1663,6 +2404,19 @@ async fn send_screen_linux(
                         Err(error) => {
                             encoder_attempted = true;
                             video_failure_reason = Some(error.clone());
+                            progress.record(
+                                "video-encoder",
+                                "warning",
+                                &format!("H.264 no está disponible: {error}"),
+                                json!({ "captureProvider": capture.provider_name() }),
+                            );
+                            flush_agent_progress(
+                                &channel,
+                                &progress,
+                                &mut last_progress_sequence,
+                                session_id,
+                            )
+                            .await;
                             ticker = interval(Duration::from_secs(1));
                             ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
                             warn!(
@@ -1704,6 +2458,19 @@ async fn send_screen_linux(
                     let submit_started = Instant::now();
                     if let Err(error) = active_encoder.push_frame(frame) {
                         warn!(session_id, reason = %error, "No se pudo entregar el frame al encoder H.264.");
+                        progress.record(
+                            "video-encoder",
+                            "error",
+                            &format!("El encoder H.264 dejó de aceptar frames: {error}"),
+                            json!({ "captureProvider": capture.provider_name() }),
+                        );
+                        flush_agent_progress(
+                            &channel,
+                            &progress,
+                            &mut last_progress_sequence,
+                            session_id,
+                        )
+                        .await;
                         stop_video_output(&mut encoder, &mut encoder_stop, &mut encoder_task).await;
                         encoder_attempted = true;
                         video_failure_reason = Some(error.clone());
@@ -1730,6 +2497,24 @@ async fn send_screen_linux(
                     if let Err(error) = send_frame(&channel, frame_id, &jpeg).await {
                         break Err(format!("Envío del frame JPEG {frame_id} fallido: {error}"));
                     }
+                    if frame_id == 0 {
+                        progress.record(
+                            "first-frame-sent",
+                            "completed",
+                            "El agente envió el primer frame JPEG por WebRTC DataChannel.",
+                            json!({
+                                "captureProvider": capture.provider_name(),
+                                "transport": "data-channel/jpeg"
+                            }),
+                        );
+                        flush_agent_progress(
+                            &channel,
+                            &progress,
+                            &mut last_progress_sequence,
+                            session_id,
+                        )
+                        .await;
+                    }
                     frame_id = frame_id.wrapping_add(1);
                 }
 
@@ -1744,6 +2529,26 @@ async fn send_screen_linux(
                     });
                     let encoded = metrics.encoded_frames.swap(0, Ordering::Relaxed);
                     let sent = metrics.sent_frames.swap(0, Ordering::Relaxed);
+                    if !reported_first_media && sent > 0 {
+                        reported_first_media = true;
+                        progress.record(
+                            "first-frame-sent",
+                            "completed",
+                            "El agente confirmó frames escritos en el transporte RTP de vídeo.",
+                            json!({
+                                "captureProvider": capture.provider_name(),
+                                "transport": "webrtc/rtp",
+                                "frames": sent
+                            }),
+                        );
+                        flush_agent_progress(
+                            &channel,
+                            &progress,
+                            &mut last_progress_sequence,
+                            session_id,
+                        )
+                        .await;
+                    }
                     let queue_ms_avg = metrics.average_ms(
                         &metrics.queue_latency_count,
                         &metrics.queue_latency_ns,
@@ -2234,7 +3039,10 @@ fn bounded_detail(detail: String) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{capture_recovery_delay, sdp_video_codecs, send_frame, target_capture_fps};
+    use super::{
+        AgentProgress, MAX_AGENT_PROGRESS_EVENTS, access_capabilities_payload,
+        capture_recovery_delay, sdp_video_codecs, send_frame, target_capture_fps,
+    };
     use std::sync::Arc;
     use webrtc::data_channel::DataChannel;
 
@@ -2243,6 +3051,72 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<u32>() + 2 * std::mem::size_of::<u16>(),
             8
+        );
+    }
+
+    #[test]
+    fn agent_progress_events_are_versioned_sequenced_and_bounded() {
+        let progress = AgentProgress::new();
+        for index in 0..(MAX_AGENT_PROGRESS_EVENTS + 2) {
+            progress.record(
+                "test-stage",
+                "active",
+                "Test progress event.",
+                serde_json::json!({ "index": index }),
+            );
+        }
+
+        let events = progress.events_after(0);
+        assert_eq!(events.len(), MAX_AGENT_PROGRESS_EVENTS);
+        assert_eq!(events[0].0, 3);
+        assert_eq!(events.last().map(|event| event.0), Some(66));
+        let payload: serde_json::Value =
+            serde_json::from_str(&events[0].1).expect("progress payload should be valid JSON");
+        assert_eq!(payload["type"], "agent-progress");
+        assert_eq!(payload["version"], 1);
+        assert_eq!(payload["sequence"], 3);
+        assert_eq!(payload["stage"], "test-stage");
+        assert_eq!(payload["details"]["index"], 2);
+    }
+
+    #[test]
+    fn access_capabilities_never_enable_unimplemented_fallback_transports() {
+        let payload = access_capabilities_payload(
+            "unavailable",
+            Some("El portal rechazó CreateSession."),
+            None,
+        );
+
+        assert_eq!(payload["type"], "access-capabilities");
+        assert_eq!(payload["version"], 1);
+        assert_eq!(
+            payload["methods"]["xdgPortal"]["status"],
+            if cfg!(target_os = "linux") {
+                "unavailable"
+            } else {
+                "unsupported"
+            }
+        );
+        assert_eq!(payload["methods"]["gnomeMutter"]["status"], "unsupported");
+        assert_eq!(payload["methods"]["gnomeMutter"]["startable"], false);
+        for mode in ["desktopSharing", "remoteLogin", "headless"] {
+            assert_eq!(
+                payload["methods"]["rdp"][mode]["transportImplemented"],
+                false
+            );
+            assert_eq!(payload["methods"]["rdp"][mode]["startable"], false);
+        }
+        assert_eq!(
+            payload["methods"]["rdp"]["configuration"],
+            if cfg!(target_os = "linux") {
+                if payload["methods"]["rdp"]["componentStatus"] == "detected" {
+                    "unknown"
+                } else {
+                    "not-detected"
+                }
+            } else {
+                "not-detected"
+            }
         );
     }
 

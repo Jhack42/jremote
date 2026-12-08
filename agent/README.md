@@ -77,6 +77,19 @@ usuario (`logind SessionRemoved`). PipeWire registra cambios entre
 recibidos y errores. El modo de energía se registra como el valor que anuncia
 Mutter; no se usa para inferir por sí solo que el equipo esté suspendido.
 
+El panel **Pasos** del visor recibe eventos versionados (`agent-progress`,
+versión 1) por el DataChannel WebRTC existente. El agente informa sus hitos de
+señalización con el backend, negociación WebRTC/ICE, sistema operativo,
+selección del proveedor `CaptureManager` (XCap o PipeWire), encoder, errores y
+recuperaciones de captura, y primer frame enviado. Los eventos previos a la
+apertura del canal se conservan temporalmente para mostrarlos con el tiempo
+transcurrido del agente; no se registran pulsaciones ni credenciales en estos
+eventos. El visor muestra por separado el tipo de candidatos ICE observado en
+su par seleccionado: un candidato `host` no demuestra por sí solo que ambos
+equipos estén en la misma red local. El indicador LIVE requiere una
+PeerConnection conectada y frames recientes confirmados por el visor, además
+de un estado de captura sano cuando el agente lo reporta.
+
 El token persistente autoriza restaurar una sesión XDG RemoteDesktop; no concede
 un permiso separado para la pantalla de login ni garantiza que Mutter exponga
 la pantalla de bloqueo en el stream. La recuperación de PipeWire permite
@@ -93,6 +106,23 @@ el visor o un proxy/puente); eso cambiaría la negociación, autenticación,
 captura y posiblemente el tratamiento de audio/control, y no reutilizaría
 directamente el pipeline actual de H.264, Opus y DataChannel. JRemote no habilita
 ni configura automáticamente ese servicio.
+
+Cuando la captura no está disponible, el agente envía al visor un inventario
+de métodos por el DataChannel existente: estado observado de XDG Portal,
+sesión gráfica, bloqueo, suspensión y `grdctl` en `PATH`. La interfaz muestra
+Desktop Sharing, Remote Login y Headless como opciones informativas, pero las
+mantiene deshabilitadas porque JRemote aún no implementa un cliente ni un
+transporte RDP. Si la captura inicial falla, conserva la sesión de
+señalización/PeerConnection hasta que el visor cierre el canal, para que el
+usuario pueda consultar el diagnóstico sin declarar LIVE ni una transmisión
+inexistente; si falla la inicialización, también detiene el worker de audio
+del sistema hasta que se cierre la sesión. La presencia de `grdctl` no
+confirma que un modo esté configurado; el agente no ejecuta `grdctl status` ni
+inspecciona o transmite credenciales. La integración GNOME/Mutter propia
+también se marca como no soportada por JRemote: no hay una ruta implementada
+que evite las protecciones del compositor. Estos estados no cambian ni
+sustituyen el flujo multimedia
+WebRTC actual.
 
 RemoteDesktop `version >= 2` permite solicitar `persist_mode = 2` y restaurar
 con un `restore_token`. El agente guarda el token únicamente en Secret Service

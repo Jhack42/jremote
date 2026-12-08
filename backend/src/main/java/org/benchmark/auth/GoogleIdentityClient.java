@@ -63,15 +63,22 @@ public class GoogleIdentityClient {
     }
 
     public Map<String, Object> exchangeCode(String code) {
+        return exchangeCode(code, redirectUri);
+    }
+
+    public Map<String, Object> exchangeCode(String code, String callbackUri) {
         requireClientId();
         if (clientSecret == null || clientSecret.isBlank() || "not-configured".equals(clientSecret)) {
-            throw new AuthService.AuthException(503, "Google OAuth web authentication is not configured");
+            throw new AuthService.AuthException(503, "Google OAuth authentication is not configured");
+        }
+        if (callbackUri == null || callbackUri.isBlank()) {
+            throw new AuthService.AuthException(503, "Google OAuth redirect URI is not configured");
         }
         try {
             String form = "code=" + encode(code)
                     + "&client_id=" + encode(clientId)
                     + "&client_secret=" + encode(clientSecret)
-                    + "&redirect_uri=" + encode(redirectUri)
+                    + "&redirect_uri=" + encode(callbackUri)
                     + "&grant_type=authorization_code";
             HttpRequest request = HttpRequest.newBuilder(URI.create(TOKEN_URL))
                     .timeout(Duration.ofSeconds(10))

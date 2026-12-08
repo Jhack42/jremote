@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from 'react'
-import type { Device, LocalDeviceInfo, PageId, RemoteSession } from './types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { Connection, Device, LocalDeviceInfo, PageId, RemoteSession, User } from './types'
 import { AppShell } from './components/AppShell'
 import { ConnectDialog } from './components/ConnectDialog'
 import { Icon } from './components/Icon'
 import { connectionService } from './services'
+import { SignInPage } from './pages/SignInPage'
 import { SystemService } from './services/systemService'
 import { HomePage } from './pages/HomePage'
 import { DevicesPage } from './pages/DevicesPage'
@@ -11,7 +12,8 @@ import { LibraryPage } from './pages/LibraryPage'
 import { SessionPage } from './pages/SessionPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TransfersPage } from './pages/TransfersPage'
-import type { Connection } from './types'
+import { authService, ApiError } from './services/backendApi'
+import { BackendOfflineBanner } from './components/BackendOfflineBanner'
 
 type Theme = 'dark' | 'light' | 'system'
 interface Toast {
@@ -32,17 +34,34 @@ function App(): React.JSX.Element {
   const [loadingDevices, setLoadingDevices] = useState(true)
   const [lookingUp, setLookingUp] = useState(false)
   const [authDevice, setAuthDevice] = useState<Device | null>(null)
+  const [connectionError, setConnectionError] = useState<string | null>(null)
+  const [connectionBusy, setConnectionBusy] = useState(false)
+  const [session, setSession] = useState<RemoteSession | null>(null)
+  const [account, setAccount] = useState<User | null>(null)
+  const [authReady, setAuthReady] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [authBusy, setAuthBusy] = useState(false)
-  const [session, setSession] = useState<RemoteSession | null>(null)
+  const [backendAvailable, setBackendAvailable] = useState(false)
+  const [backendError, setBackendError] = useState<string | null>(null)
   const [confirmDisconnect, setConfirmDisconnect] = useState(true)
   const [recent, setRecent] = useState<Connection[]>([])
   const [toast, setToast] = useState<Toast | null>(null)
   const [copied, setCopied] = useState(false)
+  const accountRef = useRef<User | null>(null)
+  const authRevisionRef = useRef(0)
+  const authInitializationRef = useRef<Promise<void> | null>(null)
 
   const notify = useCallback((message: string, type: Toast['type'] = 'info'): void => {
     setToast({ message, type })
   }, [])
+  const updateAccount = useCallback((user: User | null): void => {
+    accountRef.current = user
+    setAccount(user)
+  }, [])
+  const reportRemoteError = useCallback(
+    (message: string): void => notify(message, 'error'),
+    [notify]
+  )
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -51,7 +70,167 @@ function App(): React.JSX.Element {
 
   useEffect(() => {
     let active = true
+    if (!authInitializationRef.current) {
+      const url = new URL(window.location.href)
+      const oauthCode = url.searchParams.get('oauth_code')
+      const oauthError = url.searchParams.get('oauth_error')
+      if (oauthCode || oauthError) {
+        url.searchParams.delete('oauth_code')
+        url.searchParams.delete('oauth_error')
+        window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
+      }
+      authInitializationRef.current = (async (): Promise<void> => {
+        try {
+          const cachedUser = await authService.restoreStoredSession()
+          if (cachedUser) updateAccount(cachedUser)
+        } catch (error) {
+          setAuthError(
+            error instanceof Error
+              ? error.message
+              : 'No se pudo recuperar la sesión guardada de JRemote.'
+          )
+        }
+
+        if (oauthError) setAuthError(oauthError)
+        if (oauthCode) {
+          try {
+            const user = await authService.exchangeGoogleCode(oauthCode)
+            updateAccount(user)
+            setBackendAvailable(true)
+            setBackendError(null)
+            try {
+              await authService.persistSession(user)
+            } catch (error) {
+              notify(
+                error instanceof Error
+                  ? `Sesión iniciada, pero no se pudo guardar localmente: ${error.message}`
+                  : 'Sesión iniciada, pero no se pudo guardar de forma segura.',
+                'error'
+              )
+            }
+          } catch (error) {
+            setBackendAvailable(false)
+            setBackendError(
+              error instanceof Error ? error.message : 'No se pudo contactar con JRemote.'
+            )
+            setAuthError(
+              error instanceof Error ? error.message : 'No se pudo completar el acceso con Google.'
+            )
+          }
+        }
+      })()
+    }
+    void authInitializationRef.current.then(
+      () => {
+        if (active) setAuthReady(true)
+      },
+      (error: unknown) => {
+        if (active) {
+          setAuthError(
+            error instanceof Error ? error.message : 'No se pudo inicializar la sesión de JRemote.'
+          )
+          setAuthReady(true)
+        }
+      }
+    )
+    return () => {
+      active = false
+    }
+  }, [notify, updateAccount])
+
+  useEffect(() => {
+    const handleSessionExpired = (): void => {
+      authRevisionRef.current += 1
+      updateAccount(null)
+      setSession(null)
+      setDevices([])
+      setAuthError('Tu sesión expiró. Inicia sesión de nuevo.')
+      void authService.clearStoredSession().catch((error: unknown) => {
+        notify(
+          error instanceof Error ? error.message : 'No se pudo borrar la sesión guardada.',
+          'error'
+        )
+      })
+    }
+    window.addEventListener('jremote:session-expired', handleSessionExpired)
+    return () => window.removeEventListener('jremote:session-expired', handleSessionExpired)
+  }, [notify, updateAccount])
+
+  useEffect(() => {
+    if (!authReady) return
+    let active = true
+    let timer: number | undefined
+    const checkSession = async (): Promise<void> => {
+      const authRevision = authRevisionRef.current
+      try {
+        const user = await authService.getCurrentUser()
+        if (!active || authRevision !== authRevisionRef.current) return
+        setBackendAvailable(true)
+        setBackendError(null)
+        if (user) {
+          const previousUser = accountRef.current
+          const changed =
+            !previousUser ||
+            previousUser.email !== user.email ||
+            previousUser.name !== user.name ||
+            previousUser.avatar !== user.avatar
+          updateAccount(changed ? user : previousUser)
+          if (changed) {
+            setAuthError(null)
+            try {
+              await authService.persistSession(user)
+            } catch (error) {
+              if (active) {
+                notify(
+                  error instanceof Error
+                    ? `Sesión activa, pero no se pudo guardar localmente: ${error.message}`
+                    : 'No se pudo guardar de forma segura la sesión.',
+                  'error'
+                )
+              }
+            }
+          }
+        } else {
+          const hadAccount = accountRef.current !== null
+          updateAccount(null)
+          setSession(null)
+          setDevices([])
+          if (hadAccount) setAuthError('Tu sesión ya no es válida. Inicia sesión de nuevo.')
+          try {
+            await authService.clearStoredSession()
+          } catch (error) {
+            if (active) {
+              notify(
+                error instanceof Error ? error.message : 'No se pudo borrar la sesión guardada.',
+                'error'
+              )
+            }
+          }
+        }
+      } catch (error) {
+        if (active) {
+          setBackendAvailable(false)
+          setBackendError(
+            error instanceof Error ? error.message : 'No se pudo validar la sesión con JRemote.'
+          )
+        }
+      } finally {
+        if (active) timer = window.setTimeout(() => void checkSession(), 10_000)
+      }
+    }
+
+    void checkSession()
+    return () => {
+      active = false
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [authReady, notify, updateAccount])
+
+  useEffect(() => {
+    if (!account || !backendAvailable) return
+    let active = true
     const load = async (): Promise<void> => {
+      setLoadingDevices(true)
       try {
         const [deviceList, systemInfo] = await Promise.all([
           connectionService.listDevices(),
@@ -60,13 +239,24 @@ function App(): React.JSX.Element {
         if (active) {
           setDevices(deviceList)
           setLocalDevice(systemInfo)
+          setBackendAvailable(true)
         }
       } catch (error) {
-        if (active)
+        if (active) {
+          if (
+            error instanceof ApiError &&
+            ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
+          ) {
+            setBackendAvailable(false)
+            setBackendError(
+              error instanceof Error ? error.message : 'No se pudieron cargar los dispositivos.'
+            )
+          }
           notify(
             error instanceof Error ? error.message : 'No se pudieron cargar los dispositivos.',
             'error'
           )
+        }
       } finally {
         if (active) setLoadingDevices(false)
       }
@@ -75,7 +265,7 @@ function App(): React.JSX.Element {
     return () => {
       active = false
     }
-  }, [notify])
+  }, [account, backendAvailable, notify])
 
   useEffect(() => {
     if (!toast) return
@@ -87,7 +277,7 @@ function App(): React.JSX.Element {
     setLookingUp(true)
     try {
       const device = await connectionService.prepare(id)
-      setAuthError(null)
+      setConnectionError(null)
       setAuthDevice(device)
     } catch (error) {
       notify(
@@ -109,16 +299,16 @@ function App(): React.JSX.Element {
       )
       return
     }
-    setAuthError(null)
+    setConnectionError(null)
     setAuthDevice(device)
   }
 
-  const authenticate = async (password: string): Promise<void> => {
+  const authenticate = async (): Promise<void> => {
     if (!authDevice) return
-    setAuthBusy(true)
-    setAuthError(null)
+    setConnectionBusy(true)
+    setConnectionError(null)
     try {
-      const createdSession = await connectionService.connectDevice(authDevice, password)
+      const createdSession = await connectionService.connectDevice(authDevice)
       setRecent((items) => [
         {
           id: createdSession.id,
@@ -127,23 +317,96 @@ function App(): React.JSX.Element {
           startedAt: createdSession.startedAt,
           duration: '—',
           status: 'connected',
-          type: 'Demo'
+          type: 'WebRTC'
         },
         ...items
       ])
       setSession(createdSession)
       setAuthDevice(null)
     } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar la sesión.')
+      setConnectionError(error instanceof Error ? error.message : 'No se pudo iniciar la sesión.')
+    } finally {
+      setConnectionBusy(false)
+    }
+  }
+
+  const disconnect = async (): Promise<void> => {
+    if (session) {
+      try {
+        await connectionService.endSession(session.id)
+      } catch (error) {
+        notify(
+          error instanceof Error ? error.message : 'No se pudo cerrar la sesión en el backend.',
+          'error'
+        )
+      }
+    }
+    setSession(null)
+    setActivePage('home')
+  }
+
+  const signIn = async (email: string, password: string): Promise<void> => {
+    authRevisionRef.current += 1
+    setAuthBusy(true)
+    setAuthError(null)
+    try {
+      const user = await authService.signIn(email, password)
+      updateAccount(user)
+      setBackendAvailable(true)
+      setBackendError(null)
+      setAuthError(null)
+      try {
+        await authService.persistSession(user)
+      } catch (error) {
+        notify(
+          error instanceof Error
+            ? `Sesión iniciada, pero no se pudo guardar localmente: ${error.message}`
+            : 'Sesión iniciada, pero no se pudo guardar de forma segura.',
+          'error'
+        )
+      }
+    } catch (error) {
+      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
+        setBackendAvailable(false)
+        setBackendError(error.message)
+      }
+      setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar sesión.')
     } finally {
       setAuthBusy(false)
     }
   }
 
-  const disconnect = (): void => {
-    setSession(null)
-    setActivePage('home')
-    notify('Sesión de interfaz DEMO cerrada. No había una transmisión remota activa.', 'info')
+  const signInWithGoogle = async (): Promise<void> => {
+    setAuthBusy(true)
+    setAuthError(null)
+    try {
+      const redirectUrl = await authService.getGoogleAuthorizationUrl()
+      window.open(redirectUrl, '_blank', 'noopener,noreferrer')
+    } catch (error) {
+      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
+        setBackendAvailable(false)
+        setBackendError(error.message)
+      }
+      setAuthError(error instanceof Error ? error.message : 'No se pudo iniciar sesión con Google.')
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  const signOut = async (): Promise<void> => {
+    authRevisionRef.current += 1
+    try {
+      await authService.signOut()
+    } catch (error) {
+      notify(
+        error instanceof Error ? error.message : 'No se pudo cerrar la sesión de la cuenta.',
+        'error'
+      )
+    } finally {
+      updateAccount(null)
+      setSession(null)
+      setDevices([])
+    }
   }
 
   const toggleFavorite = (id: string): void => {
@@ -154,7 +417,7 @@ function App(): React.JSX.Element {
 
   const copyLocalId = async (): Promise<void> => {
     if (!localDevice?.id) {
-      notify('El ID permanente estará disponible cuando se integre el agente Rust.', 'info')
+      notify('Este equipo aún no tiene un agente JRemote registrado.', 'info')
       return
     }
     try {
@@ -168,6 +431,32 @@ function App(): React.JSX.Element {
 
   const pendingFeature = (feature: string): void => {
     notify(`${feature}: pendiente de integración. Esta acción no se ha ejecutado.`, 'info')
+  }
+
+  if (!authReady) {
+    return (
+      <SignInPage
+        busy
+        error={null}
+        backendAvailable
+        backendError={null}
+        onSignIn={signIn}
+        onGoogleSignIn={signInWithGoogle}
+      />
+    )
+  }
+
+  if (!account) {
+    return (
+      <SignInPage
+        busy={authBusy}
+        error={authError}
+        backendAvailable={backendAvailable}
+        backendError={backendError}
+        onSignIn={signIn}
+        onGoogleSignIn={signInWithGoogle}
+      />
+    )
   }
 
   const page = (): React.JSX.Element => {
@@ -184,16 +473,17 @@ function App(): React.JSX.Element {
             onConnectDevice={startFromCard}
             onToggleFavorite={toggleFavorite}
             onNavigate={setActivePage}
-            loading={loadingDevices || lookingUp}
+            loading={backendAvailable && (loadingDevices || lookingUp)}
             onCopyId={() => void copyLocalId()}
             copied={copied}
+            backendAvailable={backendAvailable}
           />
         )
       case 'devices':
         return (
           <DevicesPage
             devices={devices}
-            loading={loadingDevices}
+            loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
             onToggleFavorite={toggleFavorite}
             onAddDevice={() => pendingFeature('Registro de dispositivos')}
@@ -233,6 +523,7 @@ function App(): React.JSX.Element {
             confirmDisconnect={confirmDisconnect}
             onConfirmDisconnectChange={setConfirmDisconnect}
             onNotify={notify}
+            backendAvailable={backendAvailable}
           />
         )
     }
@@ -241,11 +532,12 @@ function App(): React.JSX.Element {
   if (session)
     return (
       <>
+        {!backendAvailable && <BackendOfflineBanner hasSavedSession detail={backendError} />}
         <SessionPage
           session={session}
           confirmDisconnect={confirmDisconnect}
           onDisconnect={disconnect}
-          onError={(message) => notify(message, 'error')}
+          onError={reportRemoteError}
           onPending={pendingFeature}
         />
         {toast && <ToastView toast={toast} onClose={() => setToast(null)} />}
@@ -258,17 +550,21 @@ function App(): React.JSX.Element {
       onNavigate={setActivePage}
       theme={theme}
       onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+      user={account}
+      backendAvailable={backendAvailable}
+      backendError={backendError}
+      onSignOut={() => void signOut()}
     >
       {page()}
       {authDevice && (
         <ConnectDialog
           device={authDevice}
-          busy={authBusy}
-          error={authError}
+          busy={connectionBusy}
+          error={connectionError}
           onClose={() => {
-            if (!authBusy) setAuthDevice(null)
+            if (!connectionBusy) setAuthDevice(null)
           }}
-          onConnect={(password) => void authenticate(password)}
+          onConnect={() => void authenticate()}
         />
       )}
       {toast && <ToastView toast={toast} onClose={() => setToast(null)} />}

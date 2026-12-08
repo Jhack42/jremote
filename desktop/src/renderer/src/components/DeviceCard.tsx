@@ -30,8 +30,7 @@ export function DeviceCard({
           {device.demo && <span className="mini-demo">DEMO</span>}
         </div>
         <p>
-          {device.operatingSystem} <span className="separator-dot">·</span>{' '}
-          {device.id.replace(/(\d{3})(?=\d)/g, '$1 ')}
+          {device.operatingSystem} <span className="separator-dot">·</span> {device.id}
         </p>
         <div className="device-status-line">
           <span

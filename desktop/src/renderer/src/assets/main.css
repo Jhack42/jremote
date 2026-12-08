@@ -1,5 +1,105 @@
 @import './base.css';
 
+.auth-page {
+  display: grid;
+  width: 100%;
+  min-height: 100%;
+  place-items: center;
+  padding: 32px;
+  background: var(--bg);
+}
+.auth-card {
+  width: min(100%, 410px);
+  padding: 30px;
+}
+.backend-offline-banner {
+  position: fixed;
+  z-index: 10000;
+  top: 14px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  max-width: calc(100vw - 28px);
+  padding: 11px 14px;
+  transform: translateX(-50%);
+  border: 1px solid color-mix(in srgb, var(--danger) 32%, var(--line));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
+  box-shadow: var(--shadow);
+}
+.backend-offline-icon {
+  flex: 0 0 auto;
+  color: var(--danger);
+}
+.backend-offline-copy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.backend-offline-copy strong {
+  color: var(--text);
+  font-size: 11px;
+}
+.backend-offline-copy span,
+.backend-retry {
+  color: var(--text-muted);
+  font-size: 10px;
+}
+.backend-offline-copy .backend-offline-detail {
+  max-width: min(520px, calc(100vw - 150px));
+  overflow-wrap: anywhere;
+  color: var(--danger);
+  font-size: 9px;
+}
+.backend-retry {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+}
+.backend-retry-icon {
+  animation: backend-retry-spin 2s linear infinite;
+}
+@keyframes backend-retry-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .backend-retry-icon {
+    animation: none;
+  }
+}
+.auth-brand {
+  margin-bottom: 30px;
+}
+.auth-card h1 {
+  margin: 8px 0;
+  font-size: 24px;
+}
+.auth-card .page-subtitle {
+  margin: 0 0 24px;
+}
+.auth-password-label {
+  margin-top: 16px;
+}
+.auth-submit {
+  width: 100%;
+  margin-top: 22px;
+}
+.auth-note {
+  margin: 16px 0 0;
+  color: var(--text-muted);
+  font-size: 10px;
+  text-align: center;
+}
+.remote-frame {
+  z-index: 1;
+  pointer-events: none;
+}
+
 button {
   border: 0;
   cursor: pointer;
@@ -1399,6 +1499,29 @@ code {
   padding: 20px;
   text-align: center;
 }
+.stream-reconfiguring {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  justify-content: center;
+  background: rgba(16, 17, 15, 0.82);
+  backdrop-filter: blur(5px);
+  animation: stream-reconfigure-in 180ms ease-out;
+}
+.stream-reconfiguring .spinner {
+  width: 22px;
+  height: 22px;
+  margin-top: 4px;
+  border-width: 2px;
+}
+@keyframes stream-reconfigure-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
 .stream-illustration {
   position: relative;
   display: grid;
@@ -1465,6 +1588,34 @@ code {
   color: #77796f;
   font-size: 9px;
 }
+.session-diagnostics {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 7px 12px;
+  max-width: 560px;
+  color: #898b82;
+  font-size: 9px;
+}
+.session-diagnostics span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.diagnostic-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #77796f;
+}
+.diagnostic-dot.connected,
+.diagnostic-dot.open {
+  background: var(--success);
+}
+.diagnostic-dot.failed,
+.diagnostic-dot.closed {
+  background: var(--warning);
+}
 .stream-empty .button {
   margin-top: 3px;
   border-color: #343630;
@@ -1505,6 +1656,30 @@ code {
 .toolbar-control svg {
   color: var(--text-muted);
 }
+.toolbar-quality {
+  gap: 5px;
+  padding: 0 6px;
+}
+.toolbar-select {
+  max-width: 78px;
+  border: 0;
+  outline: 0;
+  color: var(--text-secondary);
+  background: transparent;
+  font: inherit;
+}
+.toolbar-select option {
+  color: var(--text);
+  background: var(--sidebar);
+}
+.toolbar-volume {
+  gap: 5px;
+  padding: 0 6px;
+}
+.toolbar-volume input {
+  width: 64px;
+  accent-color: var(--accent);
+}
 .toolbar-secure {
   display: inline-flex;
   align-items: center;
@@ -1514,6 +1689,270 @@ code {
 }
 .toolbar-secure svg {
   color: var(--success);
+}
+.session-activity-trigger {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: var(--surface);
+  font-size: 9px;
+}
+.session-activity-trigger:hover,
+.session-activity-trigger.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.session-activity-trigger svg {
+  color: var(--accent);
+}
+.connection-activity-overlay {
+  position: fixed;
+  z-index: 20;
+  inset: 0;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+.connection-activity-overlay.is-open {
+  pointer-events: auto;
+}
+.connection-activity-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(5, 6, 5, 0.62);
+  opacity: 0;
+  transition: opacity 180ms ease;
+}
+.connection-activity-overlay.is-open .connection-activity-backdrop {
+  opacity: 1;
+}
+.connection-activity-panel {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100vw);
+  height: 100%;
+  border-left: 1px solid var(--line-strong);
+  background: var(--sidebar);
+  box-shadow: var(--shadow);
+  transform: translateX(100%);
+  transition: transform 220ms ease;
+}
+.connection-activity-overlay.is-open .connection-activity-panel {
+  transform: translateX(0);
+}
+.connection-activity-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.connection-activity-header h2 {
+  margin: 5px 0 0;
+  font-size: 15px;
+  font-weight: 570;
+}
+.connection-activity-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.activity-copy-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 31px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--text-secondary);
+  background: var(--surface);
+  font-size: 9px;
+}
+.activity-copy-button:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+.connection-activity-content {
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px 24px;
+  scrollbar-color: var(--line-strong) transparent;
+}
+.activity-live-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.activity-live-card.is-live {
+  border-color: color-mix(in srgb, var(--success) 35%, var(--line));
+  background: color-mix(in srgb, var(--success) 7%, var(--surface));
+}
+.activity-live-indicator {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-top: 3px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+.activity-live-indicator.is-live {
+  background: var(--success);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 12%, transparent);
+}
+.activity-live-card strong {
+  color: var(--text);
+  font-size: 10px;
+}
+.activity-live-card p,
+.connection-step-copy p,
+.agent-progress-copy p {
+  margin: 5px 0 0;
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.65;
+}
+.connection-activity-section {
+  margin-top: 20px;
+}
+.connection-activity-section h3 {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: 10px;
+  font-weight: 600;
+}
+.connection-steps,
+.agent-progress-list {
+  display: grid;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.connection-step,
+.agent-progress-event {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 0;
+}
+.connection-step:not(:last-child)::after,
+.agent-progress-event:not(:last-child)::after {
+  position: absolute;
+  top: 31px;
+  bottom: -5px;
+  left: 11px;
+  width: 1px;
+  background: var(--line);
+  content: '';
+}
+.connection-step-marker,
+.agent-progress-marker {
+  z-index: 1;
+  display: grid;
+  flex: 0 0 23px;
+  width: 23px;
+  height: 23px;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--text-muted);
+  background: var(--sidebar);
+  font-size: 9px;
+}
+.step-done .connection-step-marker,
+.agent-event-completed .agent-progress-marker {
+  border-color: color-mix(in srgb, var(--success) 35%, var(--line));
+  color: var(--success);
+}
+.step-active .connection-step-marker,
+.agent-event-active .agent-progress-marker,
+.agent-event-started .agent-progress-marker {
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  color: var(--accent);
+}
+.step-warning .connection-step-marker,
+.agent-event-warning .agent-progress-marker,
+.step-error .connection-step-marker,
+.agent-event-error .agent-progress-marker {
+  border-color: color-mix(in srgb, var(--warning) 40%, var(--line));
+  color: var(--warning);
+}
+.connection-step-copy,
+.agent-progress-copy {
+  flex: 1;
+  min-width: 0;
+  padding-top: 2px;
+}
+.connection-step-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.connection-step-heading strong {
+  color: var(--text-secondary);
+  font-size: 9px;
+  font-weight: 570;
+}
+.connection-step-heading span,
+.agent-progress-copy small {
+  color: var(--text-muted);
+  font-size: 8px;
+}
+.agent-progress-copy small {
+  display: inline-block;
+  margin-top: 5px;
+}
+.activity-empty,
+.activity-disclaimer {
+  color: var(--text-muted);
+  font-size: 9px;
+  line-height: 1.65;
+}
+.activity-disclaimer {
+  margin: 11px 0 0;
+}
+.remote-state-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--line);
+}
+.remote-state-grid > div {
+  min-width: 0;
+  padding: 9px 10px;
+  background: var(--surface);
+}
+.remote-state-grid dt {
+  color: var(--text-muted);
+  font-size: 8px;
+}
+.remote-state-grid dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 9px;
+  line-height: 1.5;
 }
 .fullscreen-exit {
   position: absolute;

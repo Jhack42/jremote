@@ -48,11 +48,9 @@ export function LibraryPage({
                 <div className="device-copy">
                   <div className="device-name-row">
                     <h3>{device.name}</h3>
-                    <span className="mini-demo">DEMO</span>
                   </div>
                   <p>
-                    {device.operatingSystem} <span className="separator-dot">·</span>{' '}
-                    {device.id.replace(/(\d{3})(?=\d)/g, '$1 ')}
+                    {device.operatingSystem} <span className="separator-dot">·</span> {device.id}
                   </p>
                   <div className="device-status-line">
                     <span
@@ -96,7 +94,7 @@ export function LibraryPage({
               </div>
               <div className="activity-copy">
                 <strong>{connection.deviceName}</strong>
-                <span>{connection.deviceId.replace(/(\d{3})(?=\d)/g, '$1 ')}</span>
+                <span>{connection.deviceId}</span>
               </div>
               <span className="activity-type">
                 <span className="status-dot success" /> {connection.type}
@@ -121,7 +119,9 @@ export function LibraryPage({
       <div className="notice-banner">
         <Icon name="globe" size={17} />
         <span>
-          Las sesiones DEMO muestran el flujo de interfaz, no establecen una conexión remota real.
+          {favoritesOnly
+            ? 'Los favoritos se sincronizan con tu cuenta JRemote.'
+            : 'Las sesiones que inicies desde Desktop aparecerán aquí.'}
         </span>
       </div>
     </div>

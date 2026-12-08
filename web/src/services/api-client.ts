@@ -34,9 +34,10 @@ export function getApiBaseUrl(): string | null {
   }
 
   if (
-    typeof window !== 'undefined'
-    && isLoopbackHostname(url.hostname)
-    && !isLoopbackHostname(window.location.hostname)
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:') &&
+    isLoopbackHostname(url.hostname) &&
+    !isLoopbackHostname(window.location.hostname)
   ) {
     url.hostname = window.location.hostname
   }
@@ -48,7 +49,7 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
   const baseUrl = getApiBaseUrl()
   if (!baseUrl) {
     throw new ApiError(
-      'Configura NEXT_PUBLIC_API_URL para conectar con el backend JRemote.',
+      'Configura NEXT_PUBLIC_API_URL (Web) o VITE_API_URL (Desktop) para conectar con el backend JRemote.',
       'API_NOT_CONFIGURED'
     )
   }

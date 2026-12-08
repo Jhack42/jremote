@@ -38,6 +38,24 @@ pub(crate) fn start_monitors() {
     tokio::spawn(monitor_login_session());
 }
 
+pub(crate) async fn refresh_login_session_state() {
+    let connection = match Connection::system().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            warn!(reason = %error, "No se pudo actualizar el estado de la sesión gráfica.");
+            return;
+        }
+    };
+    match find_graphical_session_for_current_agent(&connection).await {
+        Ok(Some(_)) => update_session_state(|state| state.login_session_active = Some(true)),
+        Ok(None) => update_session_state(|state| state.login_session_active = Some(false)),
+        Err(error) => warn!(
+            reason = %error,
+            "No se pudo actualizar el estado de la sesión gráfica."
+        ),
+    }
+}
+
 async fn monitor_screen_lock() {
     let connection = match Connection::session().await {
         Ok(connection) => connection,
@@ -255,7 +273,7 @@ async fn monitor_login_session() {
             return;
         }
     };
-    let session_path: OwnedObjectPath = match proxy
+    let mut session_path: OwnedObjectPath = match proxy
         .call("GetSessionByPID", &(std::process::id()))
         .await
     {
@@ -265,28 +283,58 @@ async fn monitor_login_session() {
                 reason = %error,
                 "logind no asoció directamente el proceso a una sesión; se buscará la sesión gráfica activa del usuario."
             );
-            let uid = match std::fs::metadata("/proc/self") {
-                Ok(metadata) => metadata.uid(),
-                Err(error) => {
-                    warn!(reason = %error, "No se pudo determinar el usuario del agente para observar la sesión.");
-                    return;
-                }
-            };
-            match find_active_graphical_session(&connection, uid).await {
-                Ok(Some((_session_id, path))) => path,
+            match find_graphical_session_for_current_agent(&connection).await {
+                Ok(Some(path)) => path,
                 Ok(None) => {
+                    update_session_state(|state| state.login_session_active = Some(false));
                     warn!(
                         "logind no anunció una sesión gráfica activa para el usuario del agente."
                     );
                     return;
                 }
                 Err(error) => {
+                    update_session_state(|state| state.login_session_active = Some(false));
                     warn!(reason = %error, "No se pudo localizar la sesión gráfica activa del usuario.");
                     return;
                 }
             }
         }
     };
+    match is_active_graphical_session(&connection, session_path.clone()).await {
+        Ok(true) => {}
+        Ok(false) => match find_graphical_session_for_current_agent(&connection).await {
+            Ok(Some(path)) => session_path = path,
+            Ok(None) => {
+                update_session_state(|state| state.login_session_active = Some(false));
+                warn!("No se encontró una sesión gráfica activa para observar.");
+                return;
+            }
+            Err(error) => {
+                update_session_state(|state| state.login_session_active = Some(false));
+                warn!(reason = %error, "No se pudo localizar una sesión gráfica activa para observar.");
+                return;
+            }
+        },
+        Err(error) => {
+            warn!(
+                reason = %error,
+                "No se pudo comprobar si la sesión logind del agente es gráfica; se buscará otra sesión gráfica activa."
+            );
+            match find_graphical_session_for_current_agent(&connection).await {
+                Ok(Some(path)) => session_path = path,
+                Ok(None) => {
+                    update_session_state(|state| state.login_session_active = Some(false));
+                    warn!("No se encontró una sesión gráfica activa para observar.");
+                    return;
+                }
+                Err(error) => {
+                    update_session_state(|state| state.login_session_active = Some(false));
+                    warn!(reason = %error, "No se pudo localizar una sesión gráfica activa para observar.");
+                    return;
+                }
+            }
+        }
+    }
     info!(session = %session_path, "Se observará el ciclo de vida de la sesión logind del agente.");
     update_session_state(|state| state.login_session_active = Some(true));
 
@@ -310,6 +358,17 @@ async fn monitor_login_session() {
     warn!("Terminó el stream SessionRemoved de logind.");
 }
 
+async fn find_graphical_session_for_current_agent(
+    connection: &Connection,
+) -> Result<Option<OwnedObjectPath>, String> {
+    let uid = std::fs::metadata("/proc/self")
+        .map_err(|error| error.to_string())?
+        .uid();
+    Ok(find_active_graphical_session(connection, uid)
+        .await?
+        .map(|(_, path)| path))
+}
+
 async fn find_active_graphical_session(
     connection: &Connection,
     uid: u32,
@@ -331,26 +390,50 @@ async fn find_active_graphical_session(
         if session_uid != uid || seat.is_empty() {
             continue;
         }
-        let session = Proxy::new(
-            connection,
-            "org.freedesktop.login1",
-            path.clone(),
-            "org.freedesktop.login1.Session",
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        let session_type = session
-            .get_property::<String>("Type")
-            .await
-            .map_err(|error| error.to_string())?;
-        let state = session
-            .get_property::<String>("State")
-            .await
-            .map_err(|error| error.to_string())?;
-        if session_type == "wayland" && state == "active" {
+        if is_active_graphical_session(connection, path.clone()).await? {
             return Ok(Some((session_id, path)));
         }
     }
 
     Ok(None)
+}
+
+async fn is_active_graphical_session(
+    connection: &Connection,
+    path: OwnedObjectPath,
+) -> Result<bool, String> {
+    let session = Proxy::new(
+        connection,
+        "org.freedesktop.login1",
+        path,
+        "org.freedesktop.login1.Session",
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    let session_type = session
+        .get_property::<String>("Type")
+        .await
+        .map_err(|error| error.to_string())?;
+    let state = session
+        .get_property::<String>("State")
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(is_graphical_session_active(&session_type, &state))
+}
+
+fn is_graphical_session_active(session_type: &str, state: &str) -> bool {
+    matches!(session_type, "wayland" | "x11") && state == "active"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_graphical_session_active;
+
+    #[test]
+    fn recognizes_only_active_wayland_or_x11_sessions_as_graphical() {
+        assert!(is_graphical_session_active("wayland", "active"));
+        assert!(is_graphical_session_active("x11", "active"));
+        assert!(!is_graphical_session_active("tty", "active"));
+        assert!(!is_graphical_session_active("wayland", "closing"));
+    }
 }

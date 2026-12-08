@@ -11,9 +11,9 @@ export class ConnectionService {
     this.sessions = new SessionService(adapter)
   }
 
-  async connect(id: string, password: string): Promise<RemoteSession> {
+  async connect(id: string): Promise<RemoteSession> {
     const device = await this.prepare(id)
-    return this.connectDevice(device, password)
+    return this.connectDevice(device)
   }
 
   async prepare(id: string): Promise<Device> {
@@ -24,8 +24,12 @@ export class ConnectionService {
     return device
   }
 
-  connectDevice(device: Device, password: string): Promise<RemoteSession> {
-    return this.sessions.connect(device, password)
+  connectDevice(device: Device): Promise<RemoteSession> {
+    return this.sessions.connect(device)
+  }
+
+  endSession(id: string): Promise<void> {
+    return this.sessions.end(id)
   }
 
   listDevices(): Promise<Device[]> {

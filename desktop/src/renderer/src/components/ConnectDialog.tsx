@@ -1,5 +1,3 @@
-import { useState } from 'react'
-import type { FormEvent } from 'react'
 import type { Device } from '../types'
 import { Icon } from './Icon'
 
@@ -8,7 +6,7 @@ interface ConnectDialogProps {
   busy: boolean
   error: string | null
   onClose: () => void
-  onConnect: (password: string) => void
+  onConnect: () => void
 }
 
 export function ConnectDialog({
@@ -18,13 +16,6 @@ export function ConnectDialog({
   onClose,
   onConnect
 }: ConnectDialogProps): React.JSX.Element {
-  const [password, setPassword] = useState('')
-
-  const submit = (event: FormEvent): void => {
-    event.preventDefault()
-    onConnect(password)
-  }
-
   return (
     <div
       className="modal-backdrop"
@@ -37,48 +28,36 @@ export function ConnectDialog({
         <div className="dialog-icon">
           <Icon name="lock" size={20} />
         </div>
-        <span className="eyebrow">AUTENTICACIÓN DEMO</span>
+        <span className="eyebrow">SESIÓN REMOTA</span>
         <h2 id="connect-title">Conectar con {device.name}</h2>
         <p className="dialog-description">
-          Este flujo es una demostración local. No se realizará ninguna conexión de red.
+          Se usará tu sesión JRemote para solicitar acceso a este dispositivo.
         </p>
         <div className="dialog-device-id">
-          <Icon name="monitor" size={16} /> ID {device.id.replace(/(\d{3})(?=\d)/g, '$1 ')}
+          <Icon name="monitor" size={16} /> ID <code>{device.id}</code>
         </div>
-        <form onSubmit={submit}>
-          <label className="field-label" htmlFor="access-password">
-            Contraseña de acceso
-          </label>
-          <input
-            id="access-password"
-            className="text-input"
-            type="password"
-            autoFocus
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            placeholder="Introduce la contraseña DEMO"
-            disabled={busy}
-          />
-          <p className="field-hint">
-            Usa <code>demo</code> para continuar el flujo de prueba.
-          </p>
+        <div>
           {error && (
             <p className="inline-error" role="alert">
               {error}
             </p>
           )}
-          <button className="button button-primary dialog-submit" disabled={busy || !password}>
+          <button
+            className="button button-primary dialog-submit"
+            disabled={busy}
+            onClick={onConnect}
+          >
             {busy ? (
               <>
-                <span className="spinner" /> Validando…
+                <span className="spinner" /> Solicitando conexión…
               </>
             ) : (
               <>
-                Iniciar sesión <Icon name="arrow" size={16} />
+                Conectar <Icon name="arrow" size={16} />
               </>
             )}
           </button>
-        </form>
+        </div>
       </section>
     </div>
   )

@@ -54,18 +54,20 @@ export class DemoAdapter implements RemoteAdapter {
     return device ? { ...device } : null
   }
 
-  async createSession(device: Device, password?: string): Promise<RemoteSession> {
+  async createSession(device: Device): Promise<RemoteSession> {
     await delay(750)
-    if (password !== 'demo') {
-      throw new Error('Contraseña incorrecta. Para continuar en DEMO, usa «demo».')
-    }
     return {
       id: `demo-${Date.now()}`,
       device,
       status: 'connected',
       startedAt: new Date().toISOString(),
-      demo: true
+      demo: true,
+      permission: 'OWNER'
     }
+  }
+
+  endSession(): Promise<void> {
+    return Promise.resolve()
   }
 }
 

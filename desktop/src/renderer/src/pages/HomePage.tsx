@@ -14,6 +14,7 @@ interface HomePageProps {
   loading: boolean
   onCopyId: () => void
   copied: boolean
+  backendAvailable: boolean
 }
 
 export function HomePage({
@@ -26,15 +27,16 @@ export function HomePage({
   onNavigate,
   loading,
   onCopyId,
-  copied
+  copied,
+  backendAvailable
 }: HomePageProps): React.JSX.Element {
   const [deviceId, setDeviceId] = useState('')
   const [validationError, setValidationError] = useState('')
 
   const connect = (): void => {
-    const normalized = deviceId.replace(/\D/g, '')
-    if (normalized.length !== 9) {
-      setValidationError('El identificador debe contener 9 dígitos.')
+    const normalized = deviceId.trim()
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(normalized)) {
+      setValidationError('Introduce el ID UUID válido del dispositivo.')
       return
     }
     setValidationError('')
@@ -66,9 +68,7 @@ export function HomePage({
             <Icon name="monitor" size={19} />
           </div>
           <div>
-            <div className="section-kicker">
-              CONEXIÓN RÁPIDA <span className="demo-tag">DEMO</span>
-            </div>
+            <div className="section-kicker">CONEXIÓN RÁPIDA</div>
             <h2>Conectar a un dispositivo</h2>
             <p>Introduce el ID del equipo remoto para comenzar.</p>
           </div>
@@ -82,13 +82,12 @@ export function HomePage({
             <input
               id="device-id"
               type="text"
-              inputMode="numeric"
-              maxLength={11}
-              placeholder="000 000 000"
+              inputMode="text"
+              maxLength={36}
+              placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
               value={deviceId}
               onChange={(event) => {
-                const digits = event.target.value.replace(/\D/g, '').slice(0, 9)
-                setDeviceId(digits.replace(/(\d{3})(?=\d)/g, '$1 '))
+                setDeviceId(event.target.value.slice(0, 36))
                 if (validationError) setValidationError('')
               }}
               onKeyDown={(event) => event.key === 'Enter' && connect()}
@@ -116,7 +115,8 @@ export function HomePage({
             <span className="inline-error">{validationError}</span>
           ) : (
             <span>
-              <span className="status-dot muted" /> Servicio backend aún no conectado
+              <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
+              {backendAvailable ? 'Backend conectado' : 'Backend no disponible'}
             </span>
           )}
           <button className="text-button" onClick={() => onNavigate('recent')}>
@@ -140,7 +140,7 @@ export function HomePage({
             <span>{localDevice?.operatingSystem ?? '—'}</span>
             <span className="separator-dot">·</span>
             <span className="status-inline">
-              <span className="status-dot muted" /> Agente no instalado
+              <span className="status-dot muted" /> Agente local no conectado
             </span>
           </div>
           <p className="local-id-line">
@@ -151,7 +151,7 @@ export function HomePage({
           <button className="button button-secondary" onClick={onCopyId}>
             <Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copiado' : 'Copiar ID'}
           </button>
-          <span className="microcopy">ID disponible al conectar el agente Rust</span>
+          <span className="microcopy">ID disponible al registrar este equipo</span>
         </div>
       </section>
 
@@ -214,7 +214,7 @@ export function HomePage({
                   <span>{device.id.replace(/(\d{3})(?=\d)/g, '$1 ')}</span>
                 </div>
                 <span className="activity-type">
-                  <span className="status-dot success" /> Demo
+                  <span className="status-dot success" /> WebRTC
                 </span>
                 <span className="activity-time">
                   {index === 0 ? 'Hace un momento' : `${index * 2} días`}
