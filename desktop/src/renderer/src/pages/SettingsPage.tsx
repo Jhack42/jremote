@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import type { LocalDeviceInfo } from '../types'
+import { useEffect, useState } from 'react'
+import type { LocalDeviceInfo, UpdateState } from '../types'
 import { UpdateService } from '../services/updateService'
 import { Icon } from '../components/Icon'
 
@@ -42,25 +42,62 @@ export function SettingsPage({
   const [autoStart, setAutoStart] = useState(false)
   const [minimizeToTray, setMinimizeToTray] = useState(true)
   const [confirmIncoming, setConfirmIncoming] = useState(true)
-  const [checkState, setCheckState] = useState<
-    'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'downloaded'
-  >('idle')
-  const [availableVersion, setAvailableVersion] = useState<string | null>(null)
+  const [updateState, setUpdateState] = useState<UpdateState | null>(null)
+  const [deferredInstallVersion, setDeferredInstallVersion] = useState<string | null>(null)
+
+  useEffect(() => {
+    let active = true
+    const updates = new UpdateService()
+    const applyState = (next: UpdateState): void => {
+      if (!active) return
+      setUpdateState((current) => (current && current.sequence > next.sequence ? current : next))
+    }
+
+    let unsubscribe = (): void => {}
+    try {
+      unsubscribe = updates.onState(applyState)
+      void updates
+        .getState()
+        .then(applyState)
+        .catch((error: unknown) => {
+          if (!active) return
+          onNotify(
+            error instanceof Error
+              ? error.message
+              : 'No se pudo consultar el estado del actualizador.',
+            'error'
+          )
+        })
+    } catch (error) {
+      onNotify(
+        error instanceof Error ? error.message : 'El actualizador no está disponible.',
+        'error'
+      )
+    }
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [onNotify])
 
   const checkUpdates = async (): Promise<void> => {
-    setCheckState('checking')
+    setDeferredInstallVersion(null)
     try {
-      const result = await new UpdateService().check()
-      setCheckState(result.updateAvailable ? 'available' : 'current')
-      setAvailableVersion(result.updateAvailable ? (result.version ?? null) : null)
-      onNotify(
-        result.updateAvailable
-          ? `Versión ${result.version ?? 'nueva'} disponible para descargar.`
-          : 'No hay actualizaciones disponibles.',
-        'success'
-      )
+      const state = await new UpdateService().check()
+      setUpdateState((current) => (current && current.sequence > state.sequence ? current : state))
+      if (state.status === 'available') {
+        onNotify(
+          `Versión ${state.availableVersion ?? 'nueva'} disponible para descargar.`,
+          'success'
+        )
+      } else if (state.status === 'not-available') {
+        onNotify('No hay actualizaciones disponibles.', 'success')
+      } else if (state.status === 'error') {
+        onNotify(state.message ?? 'No se pudieron buscar actualizaciones.', 'error')
+      } else if (state.status === 'unsupported') {
+        onNotify(state.message ?? 'Las actualizaciones no están disponibles.', 'info')
+      }
     } catch (error) {
-      setCheckState('idle')
       onNotify(
         error instanceof Error ? error.message : 'No se pudieron buscar actualizaciones.',
         'error'
@@ -69,13 +106,9 @@ export function SettingsPage({
   }
 
   const downloadUpdate = async (): Promise<void> => {
-    setCheckState('downloading')
     try {
       await new UpdateService().download()
-      setCheckState('downloaded')
-      onNotify('Actualización descargada. Puedes instalarla cuando quieras.', 'success')
     } catch (error) {
-      setCheckState('available')
       onNotify(
         error instanceof Error ? error.message : 'No se pudo descargar la actualización.',
         'error'
@@ -351,7 +384,7 @@ export function SettingsPage({
         return (
           <SettingsGroup
             title="Actualizaciones"
-            description="JRemote utiliza Electron Updater. El origen actual se define en la configuración existente del proyecto."
+            description="Busca versiones publicadas en GitHub Releases. Las actualizaciones integradas están disponibles para Windows y AppImage."
           >
             <div className="version-card">
               <div className="version-app-icon">
@@ -359,72 +392,96 @@ export function SettingsPage({
               </div>
               <div>
                 <strong>JRemote</strong>
-                <p>Versión instalada {localDevice?.appVersion ?? '—'}</p>
+                <p>
+                  Versión instalada {updateState?.currentVersion ?? localDevice?.appVersion ?? '—'}
+                </p>
               </div>
-              <span className="stable-tag">ESTABLE</span>
+              <span className="stable-tag">
+                {updateState
+                  ? `${platformLabel(updateState.platform)} · ${updateState.architecture}`
+                  : 'DETECTANDO'}
+              </span>
             </div>
             <div className="settings-info-card update-info">
               <Icon name="refresh" size={17} />
               <div>
-                <strong>
-                  {checkState === 'checking'
-                    ? 'Buscando actualizaciones…'
-                    : checkState === 'available'
-                      ? `Versión ${availableVersion ?? 'nueva'} disponible`
-                      : checkState === 'downloading'
-                        ? 'Descargando actualización…'
-                        : checkState === 'downloaded'
-                          ? 'Actualización lista para instalar'
-                          : checkState === 'current'
-                            ? 'Tienes la versión más reciente'
-                            : 'Actualizaciones automáticas'}
-                </strong>
+                <strong>{updateStatusLabel(updateState)}</strong>
                 <p>
-                  La búsqueda contacta con el proveedor de actualizaciones configurado en la
-                  aplicación.
+                  {updateState?.message ??
+                    (updateState?.status === 'available'
+                      ? `Versión ${updateState.availableVersion ?? 'nueva'} lista para descargar.`
+                      : updateState?.status === 'downloaded'
+                        ? `La versión ${updateState.availableVersion ?? 'nueva'} ya está descargada.`
+                        : 'Las actualizaciones se buscan en GitHub Releases cuando la aplicación está empaquetada.')}
                 </p>
               </div>
             </div>
-            {checkState === 'available' || checkState === 'downloading' ? (
-              <button
-                className="button button-secondary"
-                onClick={() => void downloadUpdate()}
-                disabled={checkState === 'downloading'}
-              >
-                {checkState === 'downloading' ? (
-                  <>
-                    <span className="spinner" /> Descargando…
-                  </>
-                ) : (
-                  <>
-                    <Icon name="download" size={15} /> Descargar actualización
-                  </>
+            {updateState?.status === 'downloading' && (
+              <div className="update-download-progress">
+                <div
+                  className="update-progress-track"
+                  role="progressbar"
+                  aria-label="Progreso de descarga de actualización"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(updateState.percent ?? 0)}
+                >
+                  <div
+                    className="update-progress-fill"
+                    style={{ width: `${Math.min(100, Math.max(0, updateState.percent ?? 0))}%` }}
+                  />
+                </div>
+                <span>
+                  {Math.round(updateState.percent ?? 0)}% · {formatBytes(updateState.transferred)} /{' '}
+                  {formatBytes(updateState.total)}
+                  {updateState.bytesPerSecond !== null &&
+                    ` · ${formatBytes(updateState.bytesPerSecond)}/s`}
+                </span>
+              </div>
+            )}
+            {updateState?.status === 'available' ? (
+              <button className="button button-secondary" onClick={() => void downloadUpdate()}>
+                <Icon name="download" size={15} /> Descargar actualización
+              </button>
+            ) : updateState?.status === 'downloaded' ? (
+              <div className="update-install-actions">
+                <button className="button button-primary" onClick={() => void installUpdate()}>
+                  <Icon name="refresh" size={15} /> Reiniciar ahora
+                </button>
+                {deferredInstallVersion !== updateState.availableVersion && (
+                  <button
+                    className="button button-secondary"
+                    onClick={() => {
+                      setDeferredInstallVersion(updateState.availableVersion)
+                      onNotify('Instalación pospuesta. No se reiniciará automáticamente.', 'info')
+                    }}
+                  >
+                    Más tarde
+                  </button>
                 )}
+                {deferredInstallVersion === updateState.availableVersion && (
+                  <p className="settings-footnote">
+                    Instalación pospuesta. Puedes reiniciar para instalarla cuando quieras.
+                  </p>
+                )}
+              </div>
+            ) : updateState?.status === 'checking' || updateState?.status === 'installing' ? (
+              <button className="button button-secondary" disabled>
+                <span className="spinner" />{' '}
+                {updateState.status === 'checking' ? 'Buscando…' : 'Preparando reinicio…'}
               </button>
-            ) : checkState === 'downloaded' ? (
-              <button className="button button-primary" onClick={() => void installUpdate()}>
-                <Icon name="refresh" size={15} /> Instalar y reiniciar
-              </button>
-            ) : (
+            ) : updateState?.status === 'unsupported' ? null : (
               <button
                 className="button button-secondary"
                 onClick={() => void checkUpdates()}
-                disabled={checkState === 'checking'}
+                disabled={!updateState}
               >
-                {checkState === 'checking' ? (
-                  <>
-                    <span className="spinner" /> Buscando…
-                  </>
-                ) : (
-                  <>
-                    <Icon name="refresh" size={15} /> Buscar actualizaciones
-                  </>
-                )}
+                <Icon name="refresh" size={15} /> Buscar actualizaciones
               </button>
             )}
             <p className="settings-footnote">
-              <Icon name="shield" size={15} /> No se ha modificado la configuración existente de
-              Electron Updater.
+              <Icon name="shield" size={15} /> Windows y AppImage admiten actualización integrada.
+              Los .deb requieren descargar e instalar manualmente una versión nueva.
             </p>
           </SettingsGroup>
         )
@@ -457,6 +514,50 @@ export function SettingsPage({
       </div>
     </div>
   )
+}
+
+function platformLabel(platform: string): string {
+  if (platform === 'win32') return 'Windows'
+  if (platform === 'linux') return 'Linux'
+  if (platform === 'darwin') return 'macOS'
+  return platform
+}
+
+function updateStatusLabel(state: UpdateState | null): string {
+  if (!state) return 'Consultando el actualizador…'
+  switch (state.status) {
+    case 'unsupported':
+      return 'Actualización integrada no disponible'
+    case 'idle':
+      return 'Actualizaciones automáticas'
+    case 'checking':
+      return 'Buscando actualizaciones…'
+    case 'available':
+      return `Versión ${state.availableVersion ?? 'nueva'} disponible`
+    case 'not-available':
+      return 'Tienes la versión más reciente'
+    case 'downloading':
+      return 'Descargando actualización…'
+    case 'downloaded':
+      return 'Actualización lista para instalar'
+    case 'installing':
+      return 'Preparando el reinicio…'
+    case 'error':
+      return 'No se pudo completar la actualización'
+  }
+}
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return '—'
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const units = ['KB', 'MB', 'GB', 'TB']
+  let value = bytes / 1024
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${value.toFixed(1)} ${units[unitIndex]}`
 }
 
 function SettingsGroup({

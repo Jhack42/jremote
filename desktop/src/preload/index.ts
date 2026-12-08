@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AgentEvent, User } from '../renderer/src/types'
+import type { AgentEvent, UpdateState, User } from '../renderer/src/types'
 
 const jremote = {
   loadAuthSession: () => ipcRenderer.invoke('jremote:auth-session-load'),
@@ -19,7 +19,17 @@ const jremote = {
     return () => ipcRenderer.removeListener('jremote:agent-event', handler)
   },
   revokePortalAccess: () => ipcRenderer.invoke('jremote:portal-revoke'),
-  checkForUpdates: () => ipcRenderer.invoke('jremote:update-check'),
+  getUpdateState: async (): Promise<UpdateState> =>
+    parseUpdateState(await ipcRenderer.invoke('jremote:update-state')),
+  checkForUpdates: async (): Promise<UpdateState> =>
+    parseUpdateState(await ipcRenderer.invoke('jremote:update-check')),
+  onUpdateState: (listener: (state: UpdateState) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown): void => {
+      if (isUpdateState(value)) listener(value)
+    }
+    ipcRenderer.on('jremote:update-state', handler)
+    return () => ipcRenderer.removeListener('jremote:update-state', handler)
+  },
   downloadUpdate: () => ipcRenderer.invoke('jremote:update-download'),
   installUpdate: () => ipcRenderer.invoke('jremote:update-install')
 }
@@ -47,4 +57,43 @@ function isAgentEvent(value: unknown): value is AgentEvent {
     (event.data === undefined ||
       (typeof event.data === 'object' && event.data !== null && !Array.isArray(event.data)))
   )
+}
+
+function isUpdateState(value: unknown): value is UpdateState {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const state = value as Record<string, unknown>
+  const statuses = [
+    'unsupported',
+    'idle',
+    'checking',
+    'available',
+    'not-available',
+    'downloading',
+    'downloaded',
+    'installing',
+    'error'
+  ]
+  const isNullableNumber = (item: unknown): item is number | null =>
+    item === null || (typeof item === 'number' && Number.isFinite(item))
+  return (
+    Number.isSafeInteger(state.sequence) &&
+    typeof state.status === 'string' &&
+    statuses.includes(state.status) &&
+    typeof state.currentVersion === 'string' &&
+    typeof state.platform === 'string' &&
+    typeof state.architecture === 'string' &&
+    (state.availableVersion === null || typeof state.availableVersion === 'string') &&
+    isNullableNumber(state.percent) &&
+    isNullableNumber(state.bytesPerSecond) &&
+    isNullableNumber(state.transferred) &&
+    isNullableNumber(state.total) &&
+    (state.message === null || typeof state.message === 'string')
+  )
+}
+
+function parseUpdateState(value: unknown): UpdateState {
+  if (!isUpdateState(value)) {
+    throw new Error('Electron devolvió un estado de actualización no válido.')
+  }
+  return value
 }

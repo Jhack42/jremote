@@ -19,7 +19,7 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
 import { AgentProcessManager } from './agentProcessManager'
-import type { AgentEvent, User } from '../renderer/src/types'
+import type { AgentEvent, UpdateState, User } from '../renderer/src/types'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -33,6 +33,21 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 let mainWindow: BrowserWindow | null = null
 let agentManager: AgentProcessManager | null = null
 let isQuitting = false
+let updateCheckPromise: Promise<void> | null = null
+let updateDownloadPromise: Promise<void> | null = null
+let updateState: UpdateState = {
+  sequence: 0,
+  status: 'idle',
+  currentVersion: app.getVersion(),
+  platform: process.platform,
+  architecture: process.arch,
+  availableVersion: null,
+  percent: null,
+  bytesPerSecond: null,
+  transferred: null,
+  total: null,
+  message: null
+}
 const authSessionPath = (): string => join(app.getPath('userData'), 'auth-session.bin')
 let pendingOAuthDeepLink =
   process.argv.map(parseOAuthDeepLink).find((url): url is URL => url !== null) ?? null
@@ -106,6 +121,153 @@ function isJRemoteAppDocument(value: string): boolean {
   } catch {
     return false
   }
+}
+
+function updateUnsupportedReason(): string | null {
+  if (!app.isPackaged)
+    return 'Las actualizaciones solo están disponibles en la aplicación instalada.'
+  if (process.platform === 'win32') return null
+  if (process.platform === 'linux' && process.env.APPIMAGE) return null
+  if (process.platform === 'linux') {
+    return 'Las actualizaciones integradas de Linux requieren AppImage. Actualiza el paquete DEB manualmente o mediante el gestor de paquetes.'
+  }
+  return 'Las actualizaciones automáticas no están habilitadas para esta plataforma.'
+}
+
+function publishUpdateState(
+  changes: Partial<Omit<UpdateState, 'sequence' | 'currentVersion' | 'platform' | 'architecture'>>
+): void {
+  updateState = {
+    ...updateState,
+    ...changes,
+    sequence: updateState.sequence + 1,
+    currentVersion: app.getVersion(),
+    platform: process.platform,
+    architecture: process.arch
+  }
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed()) window.webContents.send('jremote:update-state', updateState)
+  }
+}
+
+function configureAutoUpdater(): void {
+  autoUpdater.autoDownload = false
+  autoUpdater.autoInstallOnAppQuit = false
+
+  autoUpdater.on('checking-for-update', () => {
+    publishUpdateState({
+      status: 'checking',
+      availableVersion: null,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: null
+    })
+  })
+  autoUpdater.on('update-available', (info) => {
+    publishUpdateState({
+      status: 'available',
+      availableVersion: info.version,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: null
+    })
+  })
+  autoUpdater.on('update-not-available', () => {
+    publishUpdateState({
+      status: 'not-available',
+      availableVersion: null,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: null
+    })
+  })
+  autoUpdater.on('download-progress', (progress) => {
+    publishUpdateState({
+      status: 'downloading',
+      percent: Math.min(100, Math.max(0, progress.percent)),
+      bytesPerSecond: progress.bytesPerSecond,
+      transferred: progress.transferred,
+      total: progress.total,
+      message: null
+    })
+  })
+  autoUpdater.on('update-downloaded', (info) => {
+    publishUpdateState({
+      status: 'downloaded',
+      availableVersion: info.version,
+      percent: 100,
+      bytesPerSecond: 0,
+      transferred: updateState.total,
+      message: null
+    })
+  })
+  autoUpdater.on('error', (error) => {
+    const message = error.message || 'Error desconocido del actualizador.'
+    console.error('[JRemote Desktop] Error del actualizador.', error)
+    publishUpdateState({ status: 'error', message })
+  })
+
+  const unsupportedReason = updateUnsupportedReason()
+  if (unsupportedReason) {
+    publishUpdateState({ status: 'unsupported', message: unsupportedReason })
+  }
+}
+
+async function checkForUpdates(): Promise<UpdateState> {
+  const unsupportedReason = updateUnsupportedReason()
+  if (unsupportedReason) {
+    publishUpdateState({ status: 'unsupported', message: unsupportedReason })
+    return updateState
+  }
+  if (updateCheckPromise) {
+    await updateCheckPromise
+    return updateState
+  }
+  if (
+    updateDownloadPromise ||
+    updateState.status === 'downloading' ||
+    updateState.status === 'downloaded' ||
+    updateState.status === 'installing'
+  ) {
+    return updateState
+  }
+
+  const check = (async (): Promise<void> => {
+    publishUpdateState({
+      status: 'checking',
+      availableVersion: null,
+      percent: null,
+      bytesPerSecond: null,
+      transferred: null,
+      total: null,
+      message: null
+    })
+    try {
+      const result = await autoUpdater.checkForUpdates()
+      publishUpdateState({
+        status: result?.isUpdateAvailable ? 'available' : 'not-available',
+        availableVersion: result?.isUpdateAvailable ? result.updateInfo.version : null,
+        message: null
+      })
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      console.error('[JRemote Desktop] No se pudieron buscar actualizaciones.', cause)
+      publishUpdateState({ status: 'error', message })
+    }
+  })()
+  updateCheckPromise = check
+  try {
+    await check
+  } finally {
+    updateCheckPromise = null
+  }
+  return updateState
 }
 
 function registerSignalingAuthorization(): void {
@@ -365,23 +527,98 @@ function registerIpcHandlers(): void {
     }
   })
 
+  ipcMain.handle('jremote:update-state', (event) => {
+    validateIpcSender(event)
+    return updateState
+  })
+
   ipcMain.handle('jremote:update-check', async (event) => {
     validateIpcSender(event)
-    const result = await autoUpdater.checkForUpdates()
-    return {
-      updateAvailable: result?.isUpdateAvailable ?? false,
-      version: result?.updateInfo.version
-    }
+    return checkForUpdates()
   })
 
   ipcMain.handle('jremote:update-download', async (event) => {
     validateIpcSender(event)
-    await autoUpdater.downloadUpdate()
+    const unsupportedReason = updateUnsupportedReason()
+    if (unsupportedReason) {
+      publishUpdateState({ status: 'unsupported', message: unsupportedReason })
+      throw new Error(unsupportedReason)
+    }
+    if (updateDownloadPromise) {
+      await updateDownloadPromise
+      return
+    }
+    if (updateState.status !== 'available') {
+      throw new Error('No hay una actualización disponible para descargar.')
+    }
+
+    publishUpdateState({
+      status: 'downloading',
+      percent: 0,
+      bytesPerSecond: 0,
+      transferred: 0,
+      total: null,
+      message: null
+    })
+    const download = (async (): Promise<void> => {
+      try {
+        await autoUpdater.downloadUpdate()
+        if (updateState.status !== 'downloaded') {
+          publishUpdateState({
+            status: 'downloaded',
+            percent: 100,
+            availableVersion: updateState.availableVersion,
+            message: null
+          })
+        }
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        console.error('[JRemote Desktop] No se pudo descargar la actualización.', cause)
+        publishUpdateState({ status: 'error', message })
+        throw new Error(`No se pudo descargar la actualización: ${message}`, { cause })
+      }
+    })()
+    updateDownloadPromise = download
+    try {
+      await download
+    } finally {
+      updateDownloadPromise = null
+    }
   })
 
-  ipcMain.handle('jremote:update-install', (event) => {
+  ipcMain.handle('jremote:update-install', async (event) => {
     validateIpcSender(event)
-    autoUpdater.quitAndInstall()
+    const unsupportedReason = updateUnsupportedReason()
+    if (unsupportedReason) {
+      throw new Error(unsupportedReason)
+    }
+    if (updateState.status !== 'downloaded') {
+      throw new Error('La actualización todavía no está lista para instalarse.')
+    }
+    publishUpdateState({
+      status: 'installing',
+      message: 'Cerrando el agente antes de aplicar la actualización.'
+    })
+    try {
+      await agentManager?.stop()
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      publishUpdateState({
+        status: 'downloaded',
+        message: `No se puede instalar hasta detener el agente: ${message}`
+      })
+      throw new Error(`No se pudo detener JRemote Agent antes de actualizar: ${message}`, { cause })
+    }
+
+    isQuitting = true
+    try {
+      autoUpdater.quitAndInstall()
+    } catch (cause) {
+      isQuitting = false
+      const message = cause instanceof Error ? cause.message : String(cause)
+      publishUpdateState({ status: 'downloaded', message })
+      throw new Error(`No se pudo iniciar la instalación: ${message}`, { cause })
+    }
   })
 }
 
@@ -430,7 +667,7 @@ function createWindow(initialUrl?: string): void {
 app.whenReady().then(() => {
   if (!hasSingleInstanceLock) return
   electronApp.setAppUserModelId('com.jremote.app')
-  autoUpdater.autoDownload = false
+  configureAutoUpdater()
   registerProtocolClient()
   agentManager = new AgentProcessManager({
     executablePath: join(
@@ -459,6 +696,7 @@ app.whenReady().then(() => {
   })
   createWindow(pendingOAuthDeepLink ? getDeepLinkTarget(pendingOAuthDeepLink) : undefined)
   pendingOAuthDeepLink = null
+  if (app.isPackaged) void checkForUpdates()
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

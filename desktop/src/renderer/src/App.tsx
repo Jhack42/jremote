@@ -10,6 +10,7 @@ import type {
 } from './types'
 import { AppShell } from './components/AppShell'
 import { ConnectDialog } from './components/ConnectDialog'
+import { DeviceRegistrationDialog } from './components/DeviceRegistrationDialog'
 import { Icon } from './components/Icon'
 import { connectionService } from './services'
 import { SignInPage } from './pages/SignInPage'
@@ -20,7 +21,13 @@ import { LibraryPage } from './pages/LibraryPage'
 import { SessionPage } from './pages/SessionPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { TransfersPage } from './pages/TransfersPage'
-import { authService, ApiError } from './services/backendApi'
+import {
+  authService,
+  ApiError,
+  devicesService,
+  type DeviceRegistration,
+  type DeviceRegistrationRequest
+} from './services/backendApi'
 import { BackendOfflineBanner } from './components/BackendOfflineBanner'
 
 type Theme = 'dark' | 'light' | 'system'
@@ -45,6 +52,10 @@ function App(): React.JSX.Element {
   const [authDevice, setAuthDevice] = useState<Device | null>(null)
   const [connectionError, setConnectionError] = useState<string | null>(null)
   const [connectionBusy, setConnectionBusy] = useState(false)
+  const [deviceRegistrationOpen, setDeviceRegistrationOpen] = useState(false)
+  const [deviceRegistration, setDeviceRegistration] = useState<DeviceRegistration | null>(null)
+  const [deviceRegistrationBusy, setDeviceRegistrationBusy] = useState(false)
+  const [deviceRegistrationError, setDeviceRegistrationError] = useState<string | null>(null)
   const [session, setSession] = useState<RemoteSession | null>(null)
   const [account, setAccount] = useState<User | null>(null)
   const [authReady, setAuthReady] = useState(false)
@@ -60,6 +71,7 @@ function App(): React.JSX.Element {
   const accountRef = useRef<User | null>(null)
   const authRevisionRef = useRef(0)
   const authInitializationRef = useRef<Promise<void> | null>(null)
+  const deviceRegistrationRequestRef = useRef(false)
 
   const notify = useCallback((message: string, type: Toast['type'] = 'info'): void => {
     setToast({ message, type })
@@ -195,6 +207,9 @@ function App(): React.JSX.Element {
     const handleSessionExpired = (): void => {
       authRevisionRef.current += 1
       updateAccount(null)
+      setDeviceRegistrationOpen(false)
+      setDeviceRegistration(null)
+      setDeviceRegistrationError(null)
       setSession(null)
       setDevices([])
       setAuthError('Tu sesión expiró. Inicia sesión de nuevo.')
@@ -246,6 +261,9 @@ function App(): React.JSX.Element {
         } else {
           const hadAccount = accountRef.current !== null
           updateAccount(null)
+          setDeviceRegistrationOpen(false)
+          setDeviceRegistration(null)
+          setDeviceRegistrationError(null)
           setSession(null)
           setDevices([])
           if (hadAccount) setAuthError('Tu sesión ya no es válida. Inicia sesión de nuevo.')
@@ -458,6 +476,9 @@ function App(): React.JSX.Element {
       )
     } finally {
       updateAccount(null)
+      setDeviceRegistrationOpen(false)
+      setDeviceRegistration(null)
+      setDeviceRegistrationError(null)
       setSession(null)
       setDevices([])
     }
@@ -485,6 +506,69 @@ function App(): React.JSX.Element {
 
   const pendingFeature = (feature: string): void => {
     notify(`${feature}: pendiente de integración. Esta acción no se ha ejecutado.`, 'info')
+  }
+
+  const openDeviceRegistration = (): void => {
+    if (!backendAvailable) {
+      notify('Conéctate al backend para registrar un dispositivo.', 'error')
+      return
+    }
+    if (!account) {
+      setSignInOpen(true)
+      return
+    }
+    setDeviceRegistration(null)
+    setDeviceRegistrationError(null)
+    setDeviceRegistrationOpen(true)
+  }
+
+  const registerDevice = async (request: DeviceRegistrationRequest): Promise<void> => {
+    if (deviceRegistrationRequestRef.current) return
+    deviceRegistrationRequestRef.current = true
+    setDeviceRegistrationBusy(true)
+    setDeviceRegistrationError(null)
+    try {
+      const result = await devicesService.register(request)
+      if (!accountRef.current) return
+      setDeviceRegistration(result)
+      try {
+        setDevices(await connectionService.listDevices())
+      } catch (error) {
+        notify(
+          error instanceof Error
+            ? `El dispositivo se registró, pero no se pudo actualizar el listado: ${error.message}`
+            : 'El dispositivo se registró, pero no se pudo actualizar el listado.',
+          'error'
+        )
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'No se pudo registrar el dispositivo.'
+      setDeviceRegistrationError(message)
+      if (error instanceof ApiError && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)) {
+        setBackendAvailable(false)
+        setBackendError(message)
+      }
+    } finally {
+      deviceRegistrationRequestRef.current = false
+      setDeviceRegistrationBusy(false)
+    }
+  }
+
+  const closeDeviceRegistration = (): void => {
+    if (deviceRegistrationBusy) return
+    setDeviceRegistrationOpen(false)
+    setDeviceRegistration(null)
+    setDeviceRegistrationError(null)
+  }
+
+  const copyDeviceCredential = async (token: string): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(token)
+      notify('Credencial copiada. Guárdala para vincular el agente.')
+    } catch {
+      notify('No se pudo copiar la credencial. Selecciónala y cópiala manualmente.', 'error')
+    }
   }
 
   const page = (): React.JSX.Element => {
@@ -515,7 +599,7 @@ function App(): React.JSX.Element {
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
             onToggleFavorite={toggleFavorite}
-            onAddDevice={() => pendingFeature('Registro de dispositivos')}
+            onAddDevice={openDeviceRegistration}
           />
         )
       case 'recent':
@@ -595,6 +679,17 @@ function App(): React.JSX.Element {
             if (!connectionBusy) setAuthDevice(null)
           }}
           onConnect={() => void authenticate()}
+        />
+      )}
+      {deviceRegistrationOpen && (
+        <DeviceRegistrationDialog
+          localDevice={localDevice}
+          registration={deviceRegistration}
+          busy={deviceRegistrationBusy}
+          error={deviceRegistrationError}
+          onClose={closeDeviceRegistration}
+          onRegister={registerDevice}
+          onCopyCredential={(token) => void copyDeviceCredential(token)}
         />
       )}
       {signInOpen && (

@@ -1,11 +1,21 @@
-import type { UpdateCheckResult } from '../types'
+import type { UpdateState } from '../types'
 
 export class UpdateService {
-  async check(): Promise<UpdateCheckResult> {
+  async getState(): Promise<UpdateState> {
     if (!window.jremote)
-      throw new Error(
-        'La búsqueda de actualizaciones solo está disponible en la aplicación de escritorio.'
-      )
+      throw new Error('El actualizador solo está disponible en la aplicación de escritorio.')
+    return window.jremote.getUpdateState()
+  }
+
+  onState(listener: (state: UpdateState) => void): () => void {
+    if (!window.jremote)
+      throw new Error('El actualizador solo está disponible en la aplicación de escritorio.')
+    return window.jremote.onUpdateState(listener)
+  }
+
+  async check(): Promise<UpdateState> {
+    if (!window.jremote)
+      throw new Error('El actualizador solo está disponible en la aplicación de escritorio.')
     return window.jremote.checkForUpdates()
   }
 
@@ -22,6 +32,6 @@ export class UpdateService {
       throw new Error(
         'La instalación de actualizaciones solo está disponible en la aplicación de escritorio.'
       )
-    window.jremote.installUpdate()
+    await window.jremote.installUpdate()
   }
 }

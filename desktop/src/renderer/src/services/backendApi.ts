@@ -21,6 +21,24 @@ export interface BackendDevice {
   favorite: boolean
 }
 
+export interface DeviceRegistrationRequest {
+  deviceName: string
+  hostname: string | null
+  operatingSystem: BackendDevice['operatingSystem']
+  osVersion: string | null
+  architecture: string | null
+  agentVersion: string | null
+}
+
+export interface DeviceRegistration {
+  device: BackendDevice
+  credential: {
+    id: number
+    token: string
+    expiresAt: string
+  }
+}
+
 export interface BackendSession {
   id: string
   deviceId: string
@@ -215,6 +233,26 @@ function parseDeviceList(value: unknown, favoriteIds: Set<string>): BackendDevic
   })
 }
 
+function parseDeviceRegistration(value: unknown): DeviceRegistration {
+  if (!isRecord(value) || value.success !== true || !isRecord(value.credential)) {
+    throw invalidResponse()
+  }
+  const { id, token, expiresAt } = value.credential
+  if (
+    typeof id !== 'number' ||
+    !Number.isSafeInteger(id) ||
+    !requiredString(token) ||
+    token.length > 4096 ||
+    !isTimestamp(expiresAt)
+  ) {
+    throw invalidResponse()
+  }
+  return {
+    device: parseBackendDevice(value.device, false),
+    credential: { id, token, expiresAt }
+  }
+}
+
 function parseSession(value: unknown): BackendSession {
   if (
     !isRecord(value) ||
@@ -403,6 +441,40 @@ export const devicesService = {
       apiRequest('/api/jremote/favorites')
     ])
     return parseDeviceList(devicePayload, parseFavorites(favoritePayload))
+  },
+
+  async register(request: DeviceRegistrationRequest): Promise<DeviceRegistration> {
+    if (
+      typeof request.deviceName !== 'string' ||
+      request.deviceName.trim().length === 0 ||
+      request.deviceName.trim().length > 150 ||
+      !(
+        request.hostname === null ||
+        (typeof request.hostname === 'string' && request.hostname.length <= 255)
+      ) ||
+      (request.operatingSystem !== 'WINDOWS' &&
+        request.operatingSystem !== 'LINUX' &&
+        request.operatingSystem !== 'MACOS' &&
+        request.operatingSystem !== 'OTHER') ||
+      ![request.osVersion, request.architecture, request.agentVersion].every(
+        (value) => value === null || (typeof value === 'string' && value.length <= 255)
+      )
+    ) {
+      throw new ApiError(
+        'Revisa los datos del dispositivo e inténtalo de nuevo.',
+        'INVALID_REQUEST'
+      )
+    }
+    return parseDeviceRegistration(
+      await apiRequest('/api/jremote/devices', {
+        method: 'POST',
+        body: JSON.stringify({
+          ...request,
+          deviceName: request.deviceName.trim(),
+          hostname: request.hostname?.trim() || null
+        })
+      })
+    )
   },
 
   async findById(id: string): Promise<BackendDevice> {

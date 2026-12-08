@@ -2,7 +2,7 @@ import type {
   AgentEvent,
   AgentProcessState,
   LocalDeviceInfo,
-  UpdateCheckResult,
+  UpdateState,
   User
 } from '../renderer/src/types'
 
@@ -24,7 +24,9 @@ interface JRemoteApi {
   stopAgent: () => Promise<AgentProcessState | null>
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void
   revokePortalAccess: () => Promise<void>
-  checkForUpdates: () => Promise<UpdateCheckResult>
+  getUpdateState: () => Promise<UpdateState>
+  checkForUpdates: () => Promise<UpdateState>
+  onUpdateState: (listener: (state: UpdateState) => void) => () => void
   downloadUpdate: () => Promise<void>
   installUpdate: () => Promise<void>
 }

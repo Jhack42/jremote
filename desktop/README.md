@@ -19,7 +19,7 @@ pnpm build
 
 ## Instaladores
 
-En Linux, desde `desktop/`, genera el paquete Debian con:
+En Linux, desde `desktop/`, genera AppImage y DEB con:
 
 ```bash
 pnpm run build:linux
@@ -33,6 +33,18 @@ pnpm run build:win
 ```
 
 El comando compila el agente Rust en Release para el target MSVC de la arquitectura actual, lo incluye como `resources/bin/jremote-agent.exe` fuera de `app.asar` y genera el instalador NSIS en `desktop/dist/`. Requiere Rust/Cargo para el target `*-pc-windows-msvc` y Visual Studio Build Tools con la carga de trabajo de C++ para escritorio. El artefacto de Windows debe compilarse en Windows; el script aborta al inicio si se ejecuta en Linux, en vez de empaquetar por error el agente ELF de Linux dentro de la aplicación Windows. No hace falta Wine en la compilación nativa.
+
+## Releases y actualizaciones
+
+`package.json` es la fuente de la versión de JRemote. La configuración de electron-builder prepara la publicación en `Jhack42/jremote`, sin credenciales de GitHub ni workflow. Para que el actualizador pueda consultar Releases sin incluir secretos, el repositorio debe ser público. Los comandos locales usan `--publish never`: generan los artefactos y metadatos localmente, pero no publican nada. La futura Release deberá usar una etiqueta que coincida con la versión de `package.json` (por ejemplo, `v1.0.0`) y reunir los archivos generados en Windows y Linux.
+
+En Windows, el instalador NSIS y `electron-updater` admiten buscar, descargar y aplicar actualizaciones desde una GitHub Release. En Linux, las actualizaciones integradas solo están habilitadas al ejecutar el formato AppImage. El paquete DEB no se actualiza mediante `electron-updater`: descarga la versión nueva e instálala manualmente con el gestor de paquetes. No se configura un repositorio APT.
+
+Desde Linux, `pnpm run build:linux` compila el agente Rust y genera AppImage, DEB y `latest-linux.yml` en `dist/`. Desde Windows, `pnpm run build:win` genera NSIS y `latest.yml`. Ejecuta cada build en un sistema nativo de la misma arquitectura que el instalador: el agente Rust se compila localmente y no se configura compilación cruzada. No existe un comando `build:all` porque una sola máquina no puede generar correctamente ambos agentes con estos scripts.
+
+En **Configuración > Actualizaciones**, la aplicación empaquetada comprueba actualizaciones al iniciar y permite buscar manualmente, descargar con progreso, posponer y reiniciar para instalar. En desarrollo no se hacen consultas. El agente hijo se detiene durante el cierre previo a la instalación. La instalación no se inicia automáticamente al cerrar la aplicación y la pantalla de sesión remota sustituye la configuración mientras una sesión está activa.
+
+La aplicación todavía no firma el instalador de Windows. Sin una Release publicada en el repositorio configurado no habrá actualizaciones disponibles; esta preparación no crea GitHub Actions ni publica artefactos.
 
 ## Conexión remota
 

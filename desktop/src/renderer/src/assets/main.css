@@ -1406,6 +1406,38 @@ code {
 .update-info {
   margin: 10px 0 0;
 }
+.update-download-progress {
+  display: grid;
+  gap: 7px;
+  margin-top: 12px;
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.update-progress-track {
+  height: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--surface-hover);
+}
+.update-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.2s ease-out;
+}
+.update-install-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.update-install-actions .button {
+  margin-top: 12px;
+}
+.update-install-actions .settings-footnote {
+  width: 100%;
+  margin-top: 0;
+}
 .session-page {
   display: flex;
   flex-direction: column;
@@ -2089,6 +2121,13 @@ code {
 }
 .text-input::placeholder {
   color: var(--text-muted);
+}
+.credential-token {
+  height: 92px;
+  padding: 10px;
+  resize: vertical;
+  font-family: monospace;
+  overflow-wrap: anywhere;
 }
 .field-hint {
   margin: 6px 0;

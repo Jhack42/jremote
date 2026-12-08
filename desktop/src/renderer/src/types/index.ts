@@ -101,9 +101,29 @@ export interface LocalDeviceInfo {
   appVersion: string
 }
 
-export interface UpdateCheckResult {
-  updateAvailable: boolean
-  version?: string
+export type UpdateStatus =
+  | 'unsupported'
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'installing'
+  | 'error'
+
+export interface UpdateState {
+  sequence: number
+  status: UpdateStatus
+  currentVersion: string
+  platform: string
+  architecture: string
+  availableVersion: string | null
+  percent: number | null
+  bytesPerSecond: number | null
+  transferred: number | null
+  total: number | null
+  message: string | null
 }
 
 export type PageId = 'home' | 'devices' | 'recent' | 'favorites' | 'transfers' | 'settings'

@@ -19,6 +19,8 @@ extraResources:
       - jremote-agent*
 win:
   executableName: jremote
+  target:
+    - nsis
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   shortcutName: ${productName}
@@ -36,10 +38,11 @@ dmg:
   artifactName: ${name}-${version}.${ext}
 linux:
   target:
+    - AppImage
     - deb
   icon: build/icon.png
   maintainer: JRemote
-  category: Utility
+  category: Network
   artifactName: ${productName}_${version}_${arch}.${ext}
 deb:
   depends:
@@ -66,5 +69,6 @@ appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
 publish:
-  provider: generic
-  url: https://example.com/auto-updates
+  - provider: github
+    owner: Jhack42
+    repo: jremote
