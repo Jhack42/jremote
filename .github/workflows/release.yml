@@ -48,6 +48,49 @@ jobs:
         working-directory: desktop
         run: pnpm run build:win
 
+      - name: Diagnose Windows release outputs
+        if: always()
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $dist = Join-Path $PWD 'dist'
+          if (-not (Test-Path -LiteralPath $dist)) {
+            Write-Output "desktop/dist no existe: $dist"
+            exit 0
+          }
+
+          Write-Output "=== Contenido completo de desktop/dist ==="
+          Get-ChildItem -LiteralPath $dist -Force -Recurse |
+            ForEach-Object {
+              if ($_.PSIsContainer) {
+                Write-Output "[DIR]  $($_.FullName)"
+              } else {
+                Write-Output "[FILE] $($_.FullName) ($($_.Length) bytes)"
+              }
+            }
+
+          foreach ($pattern in @('*.exe', '*.yml', '*.blockmap', '*.nsis.7z')) {
+            Write-Output "=== Archivos $pattern ==="
+            $matchedFiles = Get-ChildItem -LiteralPath $dist -Filter $pattern -File -Recurse
+            if ($matchedFiles) {
+              $matchedFiles | ForEach-Object { Write-Output $_.FullName }
+            } else {
+              Write-Output "(ninguno)"
+            }
+          }
+
+          $manifest = Join-Path $dist 'latest.yml'
+          if (Test-Path -LiteralPath $manifest) {
+            Write-Output "=== Contenido completo de latest.yml ==="
+            $manifestText = Get-Content -LiteralPath $manifest -Raw
+            Write-Output $manifestText
+            Write-Output "=== Rutas referenciadas por latest.yml ==="
+            $manifestText -split '\r?\n' |
+              Where-Object { $_ -match '^\s*(version|url|path|sha512|size):|^\s*-\s+url:' }
+          } else {
+            Write-Output "latest.yml no existe: $manifest"
+          }
+
       - name: Validate and stage Windows release files
         working-directory: desktop
         run: node scripts/release-assets.mjs stage windows

@@ -5,3 +5,21 @@ Para generar el instalador de Windows desde PowerShell, en esta carpeta:
 pnpm run build:win
 
 El comando compila el agente Rust para Windows y genera el instalador NSIS en dist/. Debe ejecutarse en Windows; no lo ejecutes en Linux porque empaquetaría un binario incompatible.
+
+
+
+
+git add .
+git commit -m "ci: add multiplatform release workflow"
+git push origin main
+
+git tag v1.0.0
+git push origin v1.0.0
+
+
+
+git switch main
+git pull --ff-only origin main
+node -p "require('./desktop/package.json').version"  # debe mostrar 1.0.0
+git tag v1.0.0
+git push origin v1.0.0

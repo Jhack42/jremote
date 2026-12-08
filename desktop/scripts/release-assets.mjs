@@ -71,68 +71,118 @@ function parseManifestFiles(contents, manifestPath) {
   return entries
 }
 
+async function manifestDiagnostics(platform, manifestName, assetsDirectory, contents) {
+  const expected =
+    platform === 'windows'
+      ? `${manifestName} y un instalador NSIS .exe referenciado por el manifiesto`
+      : `${manifestName}, AppImage y DEB referenciados por el manifiesto`
+  let foundFiles
+  try {
+    foundFiles = await readdir(assetsDirectory)
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    foundFiles = []
+  }
+
+  return [
+    `Esperado: ${expected}.`,
+    `Directorio inspeccionado: ${assetsDirectory}`,
+    `Archivos encontrados: ${foundFiles.join(', ') || '(ninguno)'}`,
+    `Contenido completo de ${manifestName}:`,
+    contents ?? '(el manifiesto no existe)'
+  ].join('\n')
+}
+
 async function validateManifest(platform, assetsDirectory) {
   const manifestName = manifestNames[platform]
   if (!manifestName) throw new Error(`Plataforma desconocida: ${platform}`)
 
   const manifestPath = resolve(assetsDirectory, manifestName)
-  const contents = await readFile(manifestPath, 'utf8')
-  const entries = parseManifestFiles(contents, manifestPath)
-  const assetNames = new Set()
-
-  for (const entry of entries) {
-    if (
-      !entry.url ||
-      entry.url !== basename(entry.url) ||
-      /[\\/]/.test(entry.url) ||
-      assetNames.has(entry.url)
-    ) {
-      throw new Error(`Ruta de artefacto inválida en ${manifestName}: ${entry.url}`)
-    }
-    if (!entry.sha512 || !Number.isSafeInteger(entry.size)) {
-      throw new Error(`Hash o tamaño inválido para ${entry.url} en ${manifestName}.`)
-    }
-
-    const assetPath = resolve(assetsDirectory, entry.url)
-    const assetStat = await stat(assetPath)
-    if (!assetStat.isFile() || assetStat.size !== entry.size) {
-      throw new Error(`Falta ${entry.url} o su tamaño no coincide con ${manifestName}.`)
-    }
-    if ((await sha512File(assetPath)) !== entry.sha512) {
-      throw new Error(`El hash SHA-512 de ${entry.url} no coincide con ${manifestName}.`)
-    }
-    assetNames.add(entry.url)
+  let contents
+  try {
+    contents = await readFile(manifestPath, 'utf8')
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+    const diagnostics = await manifestDiagnostics(platform, manifestName, assetsDirectory)
+    throw new Error(`No se encontró ${manifestName}.\n${diagnostics}`, { cause: error })
   }
 
-  for (const entry of entries) {
-    const blockMapName = `${entry.url}.blockmap`
-    try {
-      const blockMapStat = await stat(resolve(assetsDirectory, blockMapName))
-      if (!blockMapStat.isFile()) {
-        throw new Error(`El blockmap no es un archivo regular: ${blockMapName}`)
+  try {
+    const entries = parseManifestFiles(contents, manifestPath)
+    const assetNames = new Set()
+    const updatePathValue = contents.match(/^path:\s*(.*?)\s*$/m)?.[1]
+    const updateHashValue = contents.match(/^sha512:\s*(.*?)\s*$/m)?.[1]
+    const updatePath = updatePathValue && parseYamlScalar(updatePathValue)
+    const updateHash = updateHashValue && parseYamlScalar(updateHashValue)
+    const updateEntry = entries.find((entry) => entry.url === updatePath)
+
+    if (!updateEntry || !updateHash || updateEntry.sha512 !== updateHash) {
+      throw new Error(
+        `${manifestName} debe apuntar desde path/sha512 a un archivo listado con el mismo hash.`
+      )
+    }
+
+    for (const entry of entries) {
+      if (
+        !entry.url ||
+        entry.url !== basename(entry.url) ||
+        /[\\/]/.test(entry.url) ||
+        assetNames.has(entry.url)
+      ) {
+        throw new Error(`Ruta de artefacto inválida en ${manifestName}: ${entry.url}`)
       }
-      assetNames.add(blockMapName)
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error
-    }
-  }
+      if (!entry.sha512 || !Number.isSafeInteger(entry.size)) {
+        throw new Error(`Hash o tamaño inválido para ${entry.url} en ${manifestName}.`)
+      }
 
-  const lowerNames = [...assetNames].map((name) => name.toLowerCase())
-  if (platform === 'windows') {
+      const assetPath = resolve(assetsDirectory, entry.url)
+      const assetStat = await stat(assetPath)
+      if (!assetStat.isFile() || assetStat.size !== entry.size) {
+        throw new Error(`Falta ${entry.url} o su tamaño no coincide con ${manifestName}.`)
+      }
+      if ((await sha512File(assetPath)) !== entry.sha512) {
+        throw new Error(`El hash SHA-512 de ${entry.url} no coincide con ${manifestName}.`)
+      }
+      assetNames.add(entry.url)
+    }
+
+    for (const entry of entries) {
+      const blockMapName = `${entry.url}.blockmap`
+      try {
+        const blockMapStat = await stat(resolve(assetsDirectory, blockMapName))
+        if (!blockMapStat.isFile()) {
+          throw new Error(`El blockmap no es un archivo regular: ${blockMapName}`)
+        }
+        assetNames.add(blockMapName)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+      }
+    }
+
+    const lowerNames = [...assetNames].map((name) => name.toLowerCase())
+    if (platform === 'windows') {
+      if (
+        !updatePath.toLowerCase().endsWith('.exe') ||
+        !lowerNames.some((name) => name.endsWith('.exe'))
+      ) {
+        throw new Error(`${manifestName} path debe referenciar el instalador NSIS .exe.`)
+      }
+
+      return { manifestName, assetNames }
+    }
+
     if (
-      !lowerNames.some((name) => name.endsWith('.exe')) ||
-      !lowerNames.some((name) => name.endsWith('.nsis.7z'))
+      !lowerNames.some((name) => name.endsWith('.appimage')) ||
+      !lowerNames.some((name) => name.endsWith('.deb'))
     ) {
-      throw new Error('El manifiesto de Windows debe incluir el instalador EXE y el paquete NSIS.')
+      throw new Error(`${manifestName} debe referenciar AppImage y DEB.`)
     }
-  } else if (
-    !lowerNames.some((name) => name.endsWith('.appimage')) ||
-    !lowerNames.some((name) => name.endsWith('.deb'))
-  ) {
-    throw new Error('El manifiesto Linux debe incluir AppImage y DEB.')
-  }
 
-  return { manifestName, assetNames }
+    return { manifestName, assetNames }
+  } catch (error) {
+    const diagnostics = await manifestDiagnostics(platform, manifestName, assetsDirectory, contents)
+    throw new Error(`${error.message}\n${diagnostics}`, { cause: error })
+  }
 }
 
 async function checkTag() {
