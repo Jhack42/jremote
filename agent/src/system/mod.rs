@@ -9,7 +9,8 @@ pub enum OperatingSystem {
     Other,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemInfo {
     pub hostname: Option<String>,
     pub operating_system: OperatingSystem,

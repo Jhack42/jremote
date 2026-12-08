@@ -1890,6 +1890,7 @@ dependencies = [
  "keyring",
  "pipewire",
  "reqwest",
+ "ring",
  "rpassword",
  "rtc",
  "serde",

@@ -4,9 +4,11 @@ pub(crate) mod audio;
 pub mod auth;
 pub mod capture;
 pub mod config;
+pub mod desktop_protocol;
 pub mod device;
 pub mod error;
 pub mod heartbeat;
+pub mod lan;
 #[cfg(target_os = "linux")]
 pub(crate) mod portal_access;
 #[cfg(target_os = "linux")]
@@ -43,6 +45,10 @@ pub async fn enroll(server_url: &str, token: Zeroizing<String>) -> Result<()> {
 }
 
 pub async fn run() -> Result<()> {
+    run_with_ready(|| {}).await
+}
+
+pub async fn run_with_ready(on_ready: impl FnOnce() + Send) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
         register_portal_identity().await;
@@ -53,6 +59,7 @@ pub async fn run() -> Result<()> {
     let token = Zeroizing::new(auth::load_token()?);
     auth::validate_token(&token)?;
     let client = ApiClient::new(&config)?;
+    on_ready();
     let signaling_token = Zeroizing::new(token.to_string());
     tokio::try_join!(
         heartbeat::run(client.clone(), token, config.clone()),

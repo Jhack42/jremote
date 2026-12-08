@@ -300,3 +300,11 @@ Para desarrollo local puede usarse `http://localhost:9011`. Ejecuta el agente ba
 Vuelve a ejecutar `enroll` si la credencial fue revocada o expiró. El agente detiene los reintentos ante 401/403 para no insistir con una credencial inválida. El agente no registra dispositivos por sí mismo: primero regístralo desde la web, donde se crea la credencial inicial. No se debe ejecutar `enroll` contra producción salvo que se quiera actualizar el heartbeat de ese dispositivo.
 
 Las pruebas usan un servidor HTTP simulado y no crean dispositivos ni credenciales en el backend real.
+
+### Integración Desktop y descubrimiento LAN
+
+Al iniciarse con el subcomando interno `desktop`, el agente crea o carga una identidad Ed25519 local en `lan-identity.pk8`, dentro del directorio de configuración del usuario. En sistemas Unix, el directorio queda con permisos `0700` y la clave con `0600`. El agente anuncia únicamente nombre del equipo, sistema operativo, fingerprint público, versión de protocolo y timestamp; cada anuncio se firma y los anuncios inválidos, alterados o vencidos se descartan.
+
+Los anuncios se envían cada 3 segundos a `239.255.42.99:48763` con TTL 1. Los peers pasan a offline tras 15 segundos sin anuncios y se eliminan de la lista tras 5 minutos. El equipo debe permitir UDP multicast en ese puerto. Un reloj del sistema desfasado más de unos segundos puede impedir validar los anuncios.
+
+El descubrimiento continúa aunque falte la configuración o credencial del backend; ese error se informa por el canal de diagnóstico JSON Lines, sin finalizar el agente local. Esta versión solo detecta y muestra peers. Todavía no ofrece señalización directa, emparejamiento, solicitud de consentimiento ni transporte WebRTC LAN; por tanto, un peer visible no puede recibir una conexión por este mecanismo. `run` y las sesiones por backend conservan su flujo existente.

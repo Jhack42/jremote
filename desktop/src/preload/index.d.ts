@@ -1,4 +1,10 @@
-import type { LocalDeviceInfo, UpdateCheckResult, User } from '../renderer/src/types'
+import type {
+  AgentEvent,
+  AgentProcessState,
+  LocalDeviceInfo,
+  UpdateCheckResult,
+  User
+} from '../renderer/src/types'
 
 interface JRemoteApi {
   loadAuthSession: () => Promise<{
@@ -13,6 +19,10 @@ interface JRemoteApi {
   }) => Promise<void>
   clearAuthSession: () => Promise<void>
   getLocalDeviceInfo: () => Promise<LocalDeviceInfo>
+  getAgentState: () => Promise<AgentProcessState | null>
+  startAgent: () => Promise<AgentProcessState | null>
+  stopAgent: () => Promise<AgentProcessState | null>
+  onAgentEvent: (listener: (event: AgentEvent) => void) => () => void
   revokePortalAccess: () => Promise<void>
   checkForUpdates: () => Promise<UpdateCheckResult>
   downloadUpdate: () => Promise<void>

@@ -23,6 +23,9 @@ enum Command {
     },
     /// Inicia los heartbeats usando la configuración y credencial almacenadas.
     Run,
+    /// Inicia el agente con protocolo JSON Lines para el proceso principal de Electron.
+    #[command(hide = true)]
+    Desktop,
     #[cfg(target_os = "linux")]
     /// Revoca el token persistente del portal de pantalla y control.
     Portal {
@@ -43,6 +46,7 @@ async fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_target(false)
         .with_max_level(tracing::Level::INFO)
+        .with_writer(std::io::stderr)
         .init();
 
     match execute(Cli::parse()).await {
@@ -66,6 +70,7 @@ async fn execute(cli: Cli) -> Result<()> {
             );
         }
         Command::Run => jremote_agent::run().await?,
+        Command::Desktop => jremote_agent::desktop_protocol::run().await?,
         #[cfg(target_os = "linux")]
         Command::Portal {
             command: PortalCommand::Revoke,

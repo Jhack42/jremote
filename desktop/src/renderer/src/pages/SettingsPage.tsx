@@ -318,12 +318,32 @@ export function SettingsPage({
               title="Estado del agente Rust"
               detail="Componente nativo de captura y control"
             >
-              <span className="status-pill pending">
-                <span className="status-dot muted" /> No instalado
+              <span
+                className={`status-pill ${localDevice?.agentStatus === 'connected' ? 'success' : 'pending'}`}
+              >
+                <span
+                  className={`status-dot ${localDevice?.agentStatus === 'connected' ? 'success' : 'muted'}`}
+                />
+                {localDevice?.agentStatus === 'connected'
+                  ? 'En ejecución'
+                  : localDevice?.agentStatus === 'starting'
+                    ? 'Iniciando'
+                    : localDevice?.agentStatus === 'incompatible'
+                      ? 'Incompatible'
+                      : localDevice?.agentStatus === 'error'
+                        ? 'Error'
+                        : localDevice?.agentStatus === 'not-installed'
+                          ? 'No instalado'
+                          : 'Detenido'}
               </span>
             </SettingRow>
             <SettingRow title="Versión del agente" detail="Agente nativo">
-              <span className="settings-value">—</span>
+              <span className="settings-value">{localDevice?.agentVersion ?? '—'}</span>
+            </SettingRow>
+            <SettingRow title="Diagnóstico" detail="Último mensaje registrado por el agente">
+              <span className="settings-value">
+                {localDevice?.agentDiagnostic ?? 'Sin diagnósticos recientes'}
+              </span>
             </SettingRow>
           </SettingsGroup>
         )

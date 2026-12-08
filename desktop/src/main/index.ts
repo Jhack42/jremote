@@ -18,7 +18,8 @@ import { promisify } from 'node:util'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
-import type { User } from '../renderer/src/types'
+import { AgentProcessManager } from './agentProcessManager'
+import type { AgentEvent, User } from '../renderer/src/types'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -30,6 +31,8 @@ protocol.registerSchemesAsPrivileged([
 const execFileAsync = promisify(execFile)
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 let mainWindow: BrowserWindow | null = null
+let agentManager: AgentProcessManager | null = null
+let isQuitting = false
 const authSessionPath = (): string => join(app.getPath('userData'), 'auth-session.bin')
 let pendingOAuthDeepLink =
   process.argv.map(parseOAuthDeepLink).find((url): url is URL => url !== null) ?? null
@@ -88,6 +91,21 @@ function isTrustedRendererOrigin(origin: string | undefined): boolean {
   if (origin === 'jremote://app') return true
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
   return Boolean(is.dev && rendererUrl && origin === new URL(rendererUrl).origin)
+}
+
+function isJRemoteAppDocument(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return (
+      url.protocol === 'jremote:' &&
+      url.host === 'app' &&
+      url.pathname === '/index.html' &&
+      url.username === '' &&
+      url.password === ''
+    )
+  } catch {
+    return false
+  }
 }
 
 function registerSignalingAuthorization(): void {
@@ -160,10 +178,9 @@ function getOperatingSystem(): 'Windows' | 'macOS' | 'Linux' | 'Unknown' {
 function validateIpcSender(event: IpcMainInvokeEvent): void {
   const senderUrl = event.senderFrame?.url
   if (!senderUrl) throw new Error('Solicitud IPC rechazada: no hay marco de origen.')
-  const parsedSenderUrl = new URL(senderUrl)
-  if (parsedSenderUrl.origin === 'jremote://app' && parsedSenderUrl.pathname === '/index.html')
-    return
+  if (isJRemoteAppDocument(senderUrl)) return
 
+  const parsedSenderUrl = new URL(senderUrl)
   const rendererUrl = process.env['ELECTRON_RENDERER_URL']
   if (is.dev && rendererUrl && parsedSenderUrl.origin === new URL(rendererUrl).origin) return
 
@@ -286,15 +303,50 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('jremote:device-info', (event) => {
     validateIpcSender(event)
+    const agent = agentManager?.snapshot()
+    const agentStatus =
+      agent?.status === 'running'
+        ? 'connected'
+        : agent?.status === 'stopped'
+          ? 'disconnected'
+          : agent?.status === 'unavailable'
+            ? 'not-installed'
+            : agent?.status === 'incompatible'
+              ? 'incompatible'
+              : agent?.status === 'error'
+                ? 'error'
+                : agent?.status === 'starting'
+                  ? 'starting'
+                  : 'unknown'
     return {
-      name: hostname(),
-      id: null,
+      name: agent?.deviceInfo?.hostname ?? hostname(),
+      id: agent?.deviceInfo?.deviceId ?? null,
       operatingSystem: getOperatingSystem(),
-      agentStatus: 'not-installed',
+      agentStatus,
       localAddress: null,
-      agentVersion: null,
+      agentVersion: agent?.version ?? null,
+      agentDiagnostic: agent?.error ?? agent?.diagnostic ?? null,
       appVersion: app.getVersion()
     }
+  })
+
+  ipcMain.handle('jremote:agent-state', (event) => {
+    validateIpcSender(event)
+    return agentManager?.snapshot() ?? null
+  })
+
+  ipcMain.handle('jremote:agent-start', async (event) => {
+    validateIpcSender(event)
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    await agentManager.start()
+    return agentManager.snapshot()
+  })
+
+  ipcMain.handle('jremote:agent-stop', async (event) => {
+    validateIpcSender(event)
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    await agentManager.stop()
+    return agentManager.snapshot()
   })
 
   ipcMain.handle('jremote:portal-revoke', async (event) => {
@@ -302,8 +354,11 @@ function registerIpcHandlers(): void {
     if (process.platform !== 'linux') {
       throw new Error('La revocación del portal XDG solo está disponible en Linux.')
     }
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
     try {
-      await execFileAsync('jremote-agent', ['portal', 'revoke'], { timeout: 10_000 })
+      await execFileAsync(agentManager.getExecutablePath(), ['portal', 'revoke'], {
+        timeout: 10_000
+      })
     } catch (cause) {
       const detail = cause instanceof Error ? cause.message : String(cause)
       throw new Error(`No se pudo revocar el permiso del portal: ${detail}`, { cause })
@@ -377,6 +432,18 @@ app.whenReady().then(() => {
   electronApp.setAppUserModelId('com.jremote.app')
   autoUpdater.autoDownload = false
   registerProtocolClient()
+  agentManager = new AgentProcessManager({
+    executablePath: join(
+      app.isPackaged ? process.resourcesPath : app.getAppPath(),
+      app.isPackaged ? 'bin/jremote-agent' : 'resources/bin/jremote-agent'
+    ),
+    userDataPath: app.getPath('userData'),
+    onEvent: (event: AgentEvent) => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        if (!window.isDestroyed()) window.webContents.send('jremote:agent-event', event)
+      }
+    }
+  })
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
@@ -385,11 +452,26 @@ app.whenReady().then(() => {
   registerIpcHandlers()
   registerSignalingAuthorization()
   registerAppProtocol()
+  void agentManager.start().catch((error: unknown) => {
+    console.error('[JRemote Desktop] No se pudo iniciar JRemote Agent.', error)
+  })
   createWindow(pendingOAuthDeepLink ? getDeepLinkTarget(pendingOAuthDeepLink) : undefined)
   pendingOAuthDeepLink = null
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+
+  app.on('before-quit', (event) => {
+    if (!agentManager || isQuitting) return
+    event.preventDefault()
+    isQuitting = true
+    void agentManager
+      .stop()
+      .catch((error: unknown) => {
+        console.error('[JRemote Desktop] No se pudo detener correctamente JRemote Agent.', error)
+      })
+      .finally(() => app.quit())
   })
 })
 

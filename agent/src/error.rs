@@ -24,6 +24,8 @@ pub enum AgentError {
     Signal(#[source] std::io::Error),
     #[error("No se pudo establecer la sesión remota: {0}")]
     RemoteSession(String),
+    #[error("No se pudo iniciar el descubrimiento LAN: {0}")]
+    LanDiscovery(String),
 }
 
 impl From<std::io::Error> for AgentError {

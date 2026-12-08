@@ -1,0 +1,442 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import { access, appendFile, mkdir, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { join } from 'node:path'
+import type { AgentEvent, AgentProcessStatus, AgentSystemInfo } from '../renderer/src/types'
+
+const PROTOCOL_VERSION = 1
+const MAX_PROTOCOL_LINE_LENGTH = 1024 * 1024
+const MAX_RESTART_ATTEMPTS = 3
+
+type AgentCommand = 'status' | 'version' | 'device-info'
+
+interface AgentResponse {
+  id: string
+  ok: boolean
+  result?: unknown
+  error?: { message: string }
+}
+
+interface PendingRequest {
+  resolve: (response: AgentResponse) => void
+  reject: (error: Error) => void
+  timeout: NodeJS.Timeout
+}
+
+export interface AgentProcessSnapshot {
+  status: AgentProcessStatus
+  version: string | null
+  protocolVersion: number | null
+  deviceInfo: AgentSystemInfo | null
+  diagnostic: string | null
+  error: string | null
+}
+
+interface AgentProcessManagerOptions {
+  executablePath: string
+  userDataPath: string
+  onEvent: (event: AgentEvent) => void
+}
+
+export class AgentProcessManager {
+  private readonly executablePath: string
+  private readonly userDataPath: string
+  private readonly onEvent: (event: AgentEvent) => void
+  private child: ChildProcessWithoutNullStreams | null = null
+  private status: AgentProcessStatus = 'stopped'
+  private version: string | null = null
+  private protocolVersion: number | null = null
+  private deviceInfo: AgentSystemInfo | null = null
+  private diagnostic: string | null = null
+  private error: string | null = null
+  private outputBuffer = ''
+  private requestSequence = 0
+  private readonly pendingRequests = new Map<string, PendingRequest>()
+  private restartAttempts = 0
+  private restartTimer: NodeJS.Timeout | null = null
+  private stopping = false
+
+  constructor(options: AgentProcessManagerOptions) {
+    this.executablePath = options.executablePath
+    this.userDataPath = options.userDataPath
+    this.onEvent = options.onEvent
+  }
+
+  getExecutablePath(): string {
+    return this.executablePath
+  }
+
+  snapshot(): AgentProcessSnapshot {
+    return {
+      status: this.status,
+      version: this.version,
+      protocolVersion: this.protocolVersion,
+      deviceInfo: this.deviceInfo,
+      diagnostic: this.diagnostic,
+      error: this.error
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.child && this.child.exitCode === null && !this.child.killed) return
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+    this.stopping = false
+    await this.verifyExecutable()
+
+    this.status = 'starting'
+    this.error = null
+    this.publish({ type: 'status', status: this.status })
+    const child = spawn(this.executablePath, ['desktop'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    })
+    this.child = child
+    this.outputBuffer = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', (chunk: string) => this.readProtocolOutput(child, chunk))
+    child.stderr.on('data', (chunk: string) => this.readLogOutput(chunk))
+    child.once('error', (cause) => {
+      const message = `No se pudo iniciar JRemote Agent: ${cause.message}`
+      this.status = 'error'
+      this.error = message
+      this.record('error', message)
+      this.publish({ type: 'error', status: 'error', message })
+    })
+    child.once('exit', (code, signal) => {
+      this.handleExit(child, code, signal)
+    })
+    child.once('spawn', () => {
+      void this.initializeProtocol(child).catch((cause: unknown) => {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        this.diagnostic = message
+        this.record('error', `No se pudo completar el protocolo del agente: ${message}`)
+        this.publish({ type: 'error', message })
+      })
+    })
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true
+    if (this.restartTimer) {
+      clearTimeout(this.restartTimer)
+      this.restartTimer = null
+    }
+    const child = this.child
+    if (!child || child.exitCode !== null) {
+      this.status = 'stopped'
+      this.publish({ type: 'status', status: this.status })
+      return
+    }
+
+    this.status = 'stopping'
+    this.publish({ type: 'status', status: this.status })
+    await new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.record('warn', 'El agente no terminó tras SIGTERM; se enviará SIGKILL.')
+        child.kill('SIGKILL')
+        const forceTimeout = setTimeout(() => {
+          reject(new Error('JRemote Agent no terminó después de SIGKILL.'))
+        }, 2000)
+        child.once('exit', () => {
+          clearTimeout(forceTimeout)
+          resolve()
+        })
+      }, 5000)
+      child.once('exit', () => {
+        clearTimeout(timeout)
+        resolve()
+      })
+      child.kill('SIGTERM')
+    })
+  }
+
+  private async verifyExecutable(): Promise<void> {
+    try {
+      const binary = await stat(this.executablePath)
+      if (!binary.isFile()) throw new Error('La ruta del agente no es un archivo.')
+      await access(this.executablePath, constants.X_OK)
+    } catch (cause) {
+      const detail = cause instanceof Error ? cause.message : String(cause)
+      this.status = 'unavailable'
+      this.error = `No se encuentra el agente incluido o no tiene permisos de ejecución: ${detail}`
+      this.record('error', this.error)
+      this.publish({ type: 'error', status: this.status, message: this.error })
+      throw new Error(this.error, { cause })
+    }
+  }
+
+  private async initializeProtocol(child: ChildProcessWithoutNullStreams): Promise<void> {
+    const [versionResponse, deviceResponse, statusResponse] = await Promise.all([
+      this.request(child, 'version'),
+      this.request(child, 'device-info'),
+      this.request(child, 'status')
+    ])
+    const version = asRecord(versionResponse.result)
+    const device = asRecord(deviceResponse.result)
+    const status = asRecord(statusResponse.result)
+    if (
+      typeof version?.version !== 'string' ||
+      typeof version.protocolVersion !== 'number' ||
+      !isAgentSystemInfo(device) ||
+      (status?.status !== 'starting' && status?.status !== 'running')
+    ) {
+      throw new Error(
+        'El agente respondió con información incompatible con el protocolo JSON Lines.'
+      )
+    }
+    this.version = version.version
+    this.protocolVersion = version.protocolVersion
+    this.deviceInfo = device
+    this.publish({
+      type: 'version',
+      message: `JRemote Agent ${this.version} (protocolo ${this.protocolVersion})`,
+      data: { version: this.version, protocolVersion: this.protocolVersion }
+    })
+    this.publish({ type: 'device', data: device })
+    if (this.protocolVersion !== PROTOCOL_VERSION) {
+      this.status = 'incompatible'
+      this.error = `Versión incompatible del protocolo del agente (${this.protocolVersion}); Desktop requiere ${PROTOCOL_VERSION}.`
+      this.record('error', this.error)
+      this.publish({ type: 'error', status: this.status, message: this.error })
+      await this.stop()
+      this.status = 'incompatible'
+      return
+    }
+    if (status.status === 'running') {
+      this.status = 'running'
+      this.publish({ type: 'status', status: this.status })
+    }
+  }
+
+  private request(
+    child: ChildProcessWithoutNullStreams,
+    command: AgentCommand
+  ): Promise<AgentResponse> {
+    const id = `desktop-${++this.requestSequence}`
+    return new Promise<AgentResponse>((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        this.pendingRequests.delete(id)
+        reject(new Error(`El agente no respondió al comando ${command}.`))
+      }, 5000)
+      this.pendingRequests.set(id, { resolve, reject, timeout })
+      child.stdin.write(`${JSON.stringify({ type: 'request', id, command })}\n`, (cause) => {
+        if (!cause) return
+        clearTimeout(timeout)
+        this.pendingRequests.delete(id)
+        reject(new Error(`No se pudo enviar ${command} al agente: ${cause.message}`, { cause }))
+      })
+    }).then((response) => {
+      if (!response.ok) {
+        throw new Error(response.error?.message ?? `El agente rechazó ${command}.`)
+      }
+      return response
+    })
+  }
+
+  private readProtocolOutput(child: ChildProcessWithoutNullStreams, chunk: string): void {
+    if (child !== this.child) return
+    this.outputBuffer += chunk
+    if (this.outputBuffer.length > MAX_PROTOCOL_LINE_LENGTH && !this.outputBuffer.includes('\n')) {
+      this.outputBuffer = ''
+      this.reportProtocolError('El agente produjo una línea JSON Lines demasiado larga.')
+      return
+    }
+    let newline = this.outputBuffer.indexOf('\n')
+    while (newline >= 0) {
+      const line = this.outputBuffer.slice(0, newline).trim()
+      this.outputBuffer = this.outputBuffer.slice(newline + 1)
+      if (line) this.handleProtocolMessage(line)
+      newline = this.outputBuffer.indexOf('\n')
+    }
+  }
+
+  private handleProtocolMessage(line: string): void {
+    let message: unknown
+    try {
+      message = JSON.parse(line) as unknown
+    } catch {
+      this.reportProtocolError('El agente emitió una línea que no es JSON válido.')
+      return
+    }
+    const record = asRecord(message)
+    if (record?.type === 'response' && typeof record.id === 'string') {
+      const pending = this.pendingRequests.get(record.id)
+      if (!pending || typeof record.ok !== 'boolean') return
+      clearTimeout(pending.timeout)
+      this.pendingRequests.delete(record.id)
+      if (record.ok) {
+        pending.resolve({ id: record.id, ok: true, result: record.result })
+      } else {
+        const error = asRecord(record.error)
+        pending.resolve({
+          id: record.id,
+          ok: false,
+          error: {
+            message: typeof error?.message === 'string' ? error.message : 'Error del agente.'
+          }
+        })
+      }
+      return
+    }
+    if (record?.type !== 'event' || typeof record.event !== 'string') {
+      this.reportProtocolError('El agente emitió un mensaje con un esquema desconocido.')
+      return
+    }
+    if (!isAgentEventType(record.event)) {
+      this.reportProtocolError(`El agente emitió un evento desconocido: ${record.event}.`)
+      return
+    }
+    const event: AgentEvent = {
+      type: record.event,
+      ...(isAgentProcessStatus(record.status) ? { status: record.status } : {}),
+      ...(typeof record.message === 'string' ? { message: record.message } : {}),
+      ...(typeof record.timestamp === 'string' ? { timestamp: record.timestamp } : {}),
+      ...(asRecord(record.data) ? { data: asRecord(record.data)! } : {})
+    }
+    if (event.type === 'status' && event.status) {
+      this.status = event.status
+      if (event.status === 'error') {
+        this.error = event.message ?? this.error
+      }
+    }
+    if (event.type === 'error' && event.message) this.error = event.message
+    if (event.type === 'diagnostic' && event.message) {
+      this.diagnostic = event.message
+      this.record('info', event.message)
+    }
+    this.publish(event)
+  }
+
+  private readLogOutput(chunk: string): void {
+    const lines = chunk.split(/\r?\n/)
+    for (const line of lines) {
+      if (!line.trim()) continue
+      this.diagnostic = line
+      this.record('info', line)
+      this.publish({
+        type: 'diagnostic',
+        message: line,
+        data: { source: 'stderr' }
+      })
+    }
+  }
+
+  private reportProtocolError(message: string): void {
+    this.error = message
+    this.record('error', message)
+    this.publish({ type: 'error', message })
+  }
+
+  private handleExit(
+    child: ChildProcessWithoutNullStreams,
+    code: number | null,
+    signal: NodeJS.Signals | null
+  ): void {
+    if (this.child !== child) return
+    this.child = null
+    this.rejectPendingRequests(new Error('El agente terminó antes de responder.'))
+    const wasStopping = this.stopping
+    this.stopping = false
+    if (wasStopping) {
+      this.status = 'stopped'
+      this.publish({ type: 'status', status: this.status })
+      return
+    }
+
+    const detail = `JRemote Agent terminó inesperadamente (código ${code ?? 'desconocido'}, señal ${signal ?? 'ninguna'}).`
+    this.error = detail
+    this.record('error', detail)
+    this.publish({ type: 'error', status: 'error', message: detail })
+    if (this.restartAttempts >= MAX_RESTART_ATTEMPTS) {
+      this.status = 'error'
+      this.publish({ type: 'status', status: this.status, message: detail })
+      return
+    }
+    const delay = 1000 * 2 ** this.restartAttempts
+    this.restartAttempts += 1
+    this.status = 'starting'
+    this.publish({
+      type: 'diagnostic',
+      message: `Se reintentará iniciar el agente en ${delay / 1000} s (${this.restartAttempts}/${MAX_RESTART_ATTEMPTS}).`
+    })
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null
+      void this.start().catch((cause: unknown) => {
+        this.record('error', cause instanceof Error ? cause.message : String(cause))
+      })
+    }, delay)
+  }
+
+  private rejectPendingRequests(error: Error): void {
+    for (const pending of this.pendingRequests.values()) {
+      clearTimeout(pending.timeout)
+      pending.reject(error)
+    }
+    this.pendingRequests.clear()
+  }
+
+  private publish(event: AgentEvent): void {
+    const enriched = { ...event, timestamp: event.timestamp ?? new Date().toISOString() }
+    this.onEvent(enriched)
+  }
+
+  private record(level: 'info' | 'warn' | 'error', message: string): void {
+    const line = `[${new Date().toISOString()}] [${level}] ${message.replace(/\s+/g, ' ')}`
+    if (level === 'error') console.error(`[JRemote Agent] ${message}`)
+    else if (level === 'warn') console.warn(`[JRemote Agent] ${message}`)
+    else console.info(`[JRemote Agent] ${message}`)
+    void mkdir(this.userDataPath, { recursive: true, mode: 0o700 })
+      .then(() =>
+        appendFile(join(this.userDataPath, 'jremote-agent.log'), `${line}\n`, { mode: 0o600 })
+      )
+      .catch((cause: unknown) => {
+        console.error('[JRemote Desktop] No se pudo guardar el log del agente.', cause)
+      })
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+}
+
+function isAgentSystemInfo(value: unknown): value is AgentSystemInfo {
+  const record = asRecord(value)
+  return (
+    record !== null &&
+    (record.hostname === null || typeof record.hostname === 'string') &&
+    typeof record.operatingSystem === 'string' &&
+    (record.osVersion === null || typeof record.osVersion === 'string') &&
+    (record.deviceId === null || typeof record.deviceId === 'string')
+  )
+}
+
+function isAgentEventType(value: string): value is AgentEvent['type'] {
+  return [
+    'status',
+    'version',
+    'device',
+    'lan-device',
+    'connection',
+    'capture',
+    'diagnostic',
+    'error'
+  ].includes(value)
+}
+
+function isAgentProcessStatus(value: unknown): value is AgentProcessStatus {
+  return (
+    value === 'starting' ||
+    value === 'running' ||
+    value === 'stopping' ||
+    value === 'stopped' ||
+    value === 'error' ||
+    value === 'unavailable' ||
+    value === 'incompatible'
+  )
+}

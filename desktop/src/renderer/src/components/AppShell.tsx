@@ -25,9 +25,10 @@ interface AppShellProps {
   onNavigate: (page: PageId) => void
   onToggleTheme: () => void
   theme: 'dark' | 'light' | 'system'
-  user: { name: string; email: string }
+  user: { name: string; email: string } | null
   backendAvailable: boolean
   backendError: string | null
+  onSignIn: () => void
   onSignOut: () => void
   children: ReactNode
 }
@@ -40,12 +41,15 @@ export function AppShell({
   user,
   backendAvailable,
   backendError,
+  onSignIn,
   onSignOut,
   children
 }: AppShellProps): React.JSX.Element {
   return (
     <div className="app-shell">
-      {!backendAvailable && <BackendOfflineBanner hasSavedSession detail={backendError} />}
+      {!backendAvailable && (
+        <BackendOfflineBanner hasSavedSession={Boolean(user)} detail={backendError} />
+      )}
       <aside className="sidebar">
         <button className="brand" onClick={() => onNavigate('home')} aria-label="JRemote inicio">
           <span className="brand-mark">
@@ -81,19 +85,31 @@ export function AppShell({
           <span>Configuración</span>
         </button>
         <div className="profile">
-          <div className="avatar">{user.name.slice(0, 2).toUpperCase()}</div>
-          <div className="profile-copy">
-            <strong>{user.name}</strong>
-            <span>{user.email}</span>
-          </div>
-          <button
-            className="icon-button profile-menu"
-            title="Cerrar sesión"
-            aria-label="Cerrar sesión"
-            onClick={onSignOut}
-          >
-            <Icon name="close" size={17} />
-          </button>
+          {user ? (
+            <>
+              <div className="avatar">{user.name.slice(0, 2).toUpperCase()}</div>
+              <div className="profile-copy">
+                <strong>{user.name}</strong>
+                <span>{user.email}</span>
+              </div>
+              <button
+                className="icon-button profile-menu"
+                title="Cerrar sesión"
+                aria-label="Cerrar sesión"
+                onClick={onSignOut}
+              >
+                <Icon name="close" size={17} />
+              </button>
+            </>
+          ) : (
+            <>
+              <div className="avatar">JR</div>
+              <div className="profile-copy">
+                <strong>Modo local</strong>
+                <span>Sin iniciar sesión</span>
+              </div>
+            </>
+          )}
         </div>
         <div className="sidebar-version">
           JRemote <span>v1.0.0</span>
@@ -109,8 +125,13 @@ export function AppShell({
           <div className="topbar-actions">
             <span className="demo-mode">
               <span className={`status-dot ${backendAvailable ? 'success' : 'muted'}`} />
-              {backendAvailable ? 'Cuenta conectada' : 'Sin backend'}
+              {backendAvailable ? 'Backend conectado' : 'Modo sin backend'}
             </span>
+            {!user && (
+              <button className="button button-secondary topbar-login" onClick={onSignIn}>
+                Iniciar sesión
+              </button>
+            )}
             <button
               className="icon-button theme-toggle"
               onClick={onToggleTheme}

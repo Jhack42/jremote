@@ -4,6 +4,7 @@ directories:
   buildResources: build
 files:
   - '!**/.vscode/*'
+  - '!resources/bin/**'
   - '!src/*'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
@@ -11,6 +12,9 @@ files:
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
 asarUnpack:
   - resources/**
+extraResources:
+  - from: resources/bin/jremote-agent
+    to: bin/jremote-agent
 win:
   executableName: jremote
 nsis:
@@ -30,11 +34,32 @@ dmg:
   artifactName: ${name}-${version}.${ext}
 linux:
   target:
-    - AppImage
-    - snap
     - deb
-  maintainer: electronjs.org
+  icon: build/icon.png
+  maintainer: JRemote
   category: Utility
+  artifactName: ${productName}_${version}_${arch}.${ext}
+deb:
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - libgbm1
+    - libwayland-client0
+    - libxcb1
+    - libgstreamer1.0-0
+    - libgstreamer-plugins-base1.0-0
+    - libpipewire-0.3-0
+    - gstreamer1.0-plugins-base
+    - gstreamer1.0-plugins-good
+    - gstreamer1.0-plugins-bad
+    - gstreamer1.0-plugins-ugly
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false

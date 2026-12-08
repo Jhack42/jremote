@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react'
-import type { Device } from '../types'
+import type { Device, LanDevice } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
 import { Icon } from '../components/Icon'
 
 interface DevicesPageProps {
   devices: Device[]
+  lanDevices: LanDevice[]
   loading: boolean
   onConnect: (device: Device) => void
   onToggleFavorite: (id: string) => void
@@ -13,6 +14,7 @@ interface DevicesPageProps {
 
 export function DevicesPage({
   devices,
+  lanDevices,
   loading,
   onConnect,
   onToggleFavorite,
@@ -99,8 +101,71 @@ export function DevicesPage({
       )}
       <div className="notice-banner">
         <Icon name="shield" size={17} />
-        <span>Los dispositivos y permisos se cargan desde tu cuenta JRemote.</span>
+        <span>
+          Los equipos LAN se detectan sin iniciar sesión. La conexión directa requiere autorización
+          explícita y aún no está habilitada.
+        </span>
       </div>
+      <section className="content-section">
+        <div className="section-heading">
+          <div>
+            <h2>Red local</h2>
+            <p>Equipos JRemote detectados en esta red, sin depender del backend.</p>
+          </div>
+          <span className="demo-mode">
+            <span
+              className={`status-dot ${lanDevices.some((device) => device.status === 'online') ? 'success' : 'muted'}`}
+            />
+            {lanDevices.filter((device) => device.status === 'online').length} activos
+          </span>
+        </div>
+        {lanDevices.length ? (
+          <div className="device-list">
+            {lanDevices.map((device) => (
+              <article className="device-card" key={device.id}>
+                <div className={`device-glyph ${device.operatingSystem.toLowerCase()}`}>
+                  <Icon name="monitor" size={18} />
+                </div>
+                <div className="device-copy">
+                  <div className="device-name-row">
+                    <h3>{device.name}</h3>
+                    <span className="mini-demo">LAN</span>
+                  </div>
+                  <p>
+                    {device.operatingSystem} <span className="separator-dot">·</span>{' '}
+                    {device.ipAddress}
+                  </p>
+                  <div className="device-status-line">
+                    <span
+                      className={`status-dot ${device.status === 'online' ? 'success' : 'muted'}`}
+                    />
+                    <span>
+                      {device.status === 'online' ? 'Activo en la red local' : 'Fuera de línea'}
+                    </span>
+                    <span className="separator-dot">·</span>
+                    <span>ID {device.fingerprint.slice(0, 12)}</span>
+                  </div>
+                </div>
+                <button
+                  className="button button-secondary device-connect"
+                  disabled
+                  title="La conexión LAN aún no está habilitada"
+                >
+                  Próximamente
+                </button>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-panel compact-empty">
+            <div className="empty-icon">
+              <Icon name="monitor" size={20} />
+            </div>
+            <strong>No hay otros equipos JRemote detectados</strong>
+            <span>El descubrimiento requiere que ambos equipos estén en la misma red local.</span>
+          </div>
+        )}
+      </section>
     </div>
   )
 }

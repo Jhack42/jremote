@@ -10,6 +10,8 @@ interface SignInPageProps {
   backendError: string | null
   onSignIn: (email: string, password: string) => Promise<void>
   onGoogleSignIn: () => Promise<void>
+  modal?: boolean
+  onClose?: () => void
 }
 
 export function SignInPage({
@@ -18,7 +20,9 @@ export function SignInPage({
   backendAvailable,
   backendError,
   onSignIn,
-  onGoogleSignIn
+  onGoogleSignIn,
+  modal = false,
+  onClose
 }: SignInPageProps): React.JSX.Element {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -29,9 +33,20 @@ export function SignInPage({
   }
 
   return (
-    <main className="auth-page">
+    <main className={`auth-page ${modal ? 'auth-page-modal' : ''}`}>
       {!backendAvailable && <BackendOfflineBanner hasSavedSession={false} detail={backendError} />}
       <section className="auth-card panel">
+        {onClose && (
+          <button
+            type="button"
+            className="icon-button auth-modal-close"
+            aria-label="Cerrar inicio de sesión"
+            title="Cerrar"
+            onClick={onClose}
+          >
+            <Icon name="close" size={17} />
+          </button>
+        )}
         <div className="brand auth-brand">
           <span className="brand-mark">
             <Icon name="monitor" size={19} />

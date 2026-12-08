@@ -1,0 +1,1 @@
+jhack@jhack-NUC11TNKi5:~/Documentos/Proyecto/anidesk/jremote/desktop$ pnpm run build:linux

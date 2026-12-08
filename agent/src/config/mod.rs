@@ -131,12 +131,16 @@ fn is_loopback(url: &Url) -> bool {
     }
 }
 
-fn config_path() -> Result<PathBuf> {
+pub fn user_config_dir() -> Result<PathBuf> {
     ProjectDirs::from("com", "JRemote", "Agent")
-        .map(|dirs| dirs.config_dir().join("agent.toml"))
+        .map(|dirs| dirs.config_dir().to_path_buf())
         .ok_or(AgentError::Configuration(
             "No se pudo resolver el directorio de configuración del usuario.",
         ))
+}
+
+fn config_path() -> Result<PathBuf> {
+    Ok(user_config_dir()?.join("agent.toml"))
 }
 
 #[cfg(unix)]

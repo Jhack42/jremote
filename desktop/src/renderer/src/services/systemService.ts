@@ -10,6 +10,7 @@ export class SystemService {
       agentStatus: 'unknown',
       localAddress: null,
       agentVersion: null,
+      agentDiagnostic: null,
       appVersion: 'Web'
     }
   }

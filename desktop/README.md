@@ -28,6 +28,10 @@ Desktop funciona como cliente independiente de `jremote/web`: usa su propia conf
 
 La autenticación de Desktop usa sus propios endpoints `/api/desktop/auth`. Electron cifra el token y el perfil de la cuenta con `safeStorage` dentro de su directorio de datos; no se guarda el token en `localStorage`. Al abrir la app se muestra la cuenta guardada mientras se valida con el backend. Si no responde, Desktop conserva esa sesión local y vuelve a comprobar cada 10 segundos; al reconectar, valida la sesión y actualiza los dispositivos. Cerrar sesión elimina también el token local y las cookies de autenticación de Electron.
 
+El inicio de sesión es opcional: la aplicación abre en modo local y el acceso a la cuenta está en la barra superior. Al iniciar Desktop, Electron ejecuta el agente empaquetado como proceso hijo del usuario actual; si no existe configuración o credencial del backend, el agente mantiene activo el descubrimiento LAN y registra el motivo como diagnóstico.
+
+El descubrimiento LAN actual anuncia una identidad Ed25519 firmada por multicast IPv4 (`239.255.42.99:48763`, TTL 1). La clave se conserva en el directorio de configuración del agente con permisos de usuario; los anuncios no incluyen credenciales. En **Dispositivos > Red local** se muestran los equipos detectados y su fingerprint. La conexión directa, la aprobación entrante y el control LAN aún no están implementados: el botón se mantiene deshabilitado. Para descubrir equipos, permite tráfico UDP multicast entrante/saliente en el puerto `48763` y usa una red que no filtre multicast.
+
 El backend debe tener creada la tabla `public.auth_sessions`; si falta, aplica manualmente [`../backend/doc/auth_sessions.sql`](../backend/doc/auth_sessions.sql) y reinicia Quarkus. El canal WebRTC recibe audio/vídeo y utiliza los canales `jremote-screen-v1` y `jremote-pointer-v1` del agente. El control remoto se solicita explícitamente y solo se habilita con permiso suficiente y agente Linux.
 
 Para habilitar Google OAuth, registra `AUTH_GOOGLE_DESKTOP_REDIRECT_URI` en la consola de Google con la URI pública del backend terminada en `/api/desktop/auth/google/callback`. Electron maneja el retorno `jremote://app/index.html` y canjea el código OAuth de un solo uso.
@@ -36,7 +40,7 @@ El ejemplo HTTP de `.env.example` está pensado para desarrollo local con `pnpm 
 
 Electron carga el renderer empaquetado desde el origen seguro `jremote://app`. Ese origen debe estar permitido tanto en CORS como en la lista de orígenes de señalización del backend. Si se configura `AUTH_CORS_ORIGINS` manualmente, incluye también los orígenes que necesite Web y el origen de Desktop.
 
-Desktop no instala ni inicia el agente local automáticamente. Para ofrecer este equipo como host remoto, instala y ejecuta el agente Rust existente con su flujo de vinculación; no hace falta crear otro agente.
+La ruta remota por backend sigue requiriendo inicio de sesión y agentes vinculados al backend. El modo LAN no reemplaza ni modifica esa señalización.
 
 ## Estructura
 

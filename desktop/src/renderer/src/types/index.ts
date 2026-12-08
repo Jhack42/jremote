@@ -1,6 +1,46 @@
 export type OperatingSystem = 'Windows' | 'macOS' | 'Linux' | 'Unknown'
 export type DeviceStatus = 'online' | 'offline' | 'busy'
-export type AgentStatus = 'connected' | 'disconnected' | 'not-installed' | 'unknown'
+export type AgentStatus =
+  'connected' | 'disconnected' | 'not-installed' | 'unknown' | 'starting' | 'error' | 'incompatible'
+export type AgentProcessStatus =
+  'starting' | 'running' | 'stopping' | 'stopped' | 'error' | 'unavailable' | 'incompatible'
+export type AgentEventType =
+  'status' | 'version' | 'device' | 'lan-device' | 'connection' | 'capture' | 'diagnostic' | 'error'
+
+export interface AgentSystemInfo {
+  hostname: string | null
+  operatingSystem: string
+  osVersion: string | null
+  deviceId: string | null
+}
+
+export interface AgentEvent {
+  type: AgentEventType
+  status?: AgentProcessStatus
+  message?: string
+  timestamp?: string
+  data?: Record<string, unknown>
+}
+
+export interface LanDevice {
+  id: string
+  name: string
+  operatingSystem: OperatingSystem
+  ipAddress: string
+  status: 'online' | 'offline' | 'removed'
+  lastSeenMs: number
+  protocolVersion: number
+  fingerprint: string
+}
+
+export interface AgentProcessState {
+  status: AgentProcessStatus
+  version: string | null
+  protocolVersion: number | null
+  deviceInfo: AgentSystemInfo | null
+  diagnostic: string | null
+  error: string | null
+}
 export type ConnectionStatus = 'connecting' | 'connected' | 'disconnected' | 'failed'
 export type TransferStatus = 'waiting' | 'transferring' | 'completed' | 'cancelled' | 'failed'
 export type DevicePermission = 'OWNER' | 'VIEW' | 'CONTROL' | 'ADMIN'
@@ -57,6 +97,7 @@ export interface LocalDeviceInfo {
   agentStatus: AgentStatus
   localAddress: string | null
   agentVersion: string | null
+  agentDiagnostic: string | null
   appVersion: string
 }
 

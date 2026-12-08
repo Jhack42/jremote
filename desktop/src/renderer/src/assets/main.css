@@ -9,8 +9,27 @@
   background: var(--bg);
 }
 .auth-card {
+  position: relative;
   width: min(100%, 410px);
   padding: 30px;
+}
+.auth-page-modal {
+  position: fixed;
+  z-index: 1100;
+  inset: 0;
+  min-height: 100vh;
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  backdrop-filter: blur(5px);
+}
+.auth-modal-close {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+.topbar-login {
+  min-height: 30px;
+  padding: 0 11px;
+  font-size: 10px;
 }
 .backend-offline-banner {
   position: fixed;

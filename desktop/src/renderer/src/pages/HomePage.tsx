@@ -140,7 +140,18 @@ export function HomePage({
             <span>{localDevice?.operatingSystem ?? '—'}</span>
             <span className="separator-dot">·</span>
             <span className="status-inline">
-              <span className="status-dot muted" /> Agente local no conectado
+              <span
+                className={`status-dot ${localDevice?.agentStatus === 'connected' ? 'success' : 'muted'}`}
+              />
+              {localDevice?.agentStatus === 'connected'
+                ? 'Agente Rust funcionando'
+                : localDevice?.agentStatus === 'starting'
+                  ? 'Iniciando agente Rust…'
+                  : localDevice?.agentStatus === 'error'
+                    ? 'Error en el agente Rust'
+                    : localDevice?.agentStatus === 'incompatible'
+                      ? 'Versión incompatible del agente'
+                      : 'Agente Rust no conectado'}
             </span>
           </div>
           <p className="local-id-line">
@@ -151,7 +162,7 @@ export function HomePage({
           <button className="button button-secondary" onClick={onCopyId}>
             <Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copiado' : 'Copiar ID'}
           </button>
-          <span className="microcopy">ID disponible al registrar este equipo</span>
+          <span className="microcopy">Identidad local estable para la red LAN</span>
         </div>
       </section>
 

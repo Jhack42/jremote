@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Connection, Device, LocalDeviceInfo, PageId, RemoteSession, User } from './types'
+import type {
+  Connection,
+  Device,
+  LanDevice,
+  LocalDeviceInfo,
+  PageId,
+  RemoteSession,
+  User
+} from './types'
 import { AppShell } from './components/AppShell'
 import { ConnectDialog } from './components/ConnectDialog'
 import { Icon } from './components/Icon'
@@ -30,6 +38,7 @@ function App(): React.JSX.Element {
   const [activePage, setActivePage] = useState<PageId>('home')
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [devices, setDevices] = useState<Device[]>([])
+  const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
   const [localDevice, setLocalDevice] = useState<LocalDeviceInfo | null>(null)
   const [loadingDevices, setLoadingDevices] = useState(true)
   const [lookingUp, setLookingUp] = useState(false)
@@ -41,6 +50,7 @@ function App(): React.JSX.Element {
   const [authReady, setAuthReady] = useState(false)
   const [authError, setAuthError] = useState<string | null>(null)
   const [authBusy, setAuthBusy] = useState(false)
+  const [signInOpen, setSignInOpen] = useState(false)
   const [backendAvailable, setBackendAvailable] = useState(false)
   const [backendError, setBackendError] = useState<string | null>(null)
   const [confirmDisconnect, setConfirmDisconnect] = useState(true)
@@ -70,6 +80,45 @@ function App(): React.JSX.Element {
 
   useEffect(() => {
     let active = true
+    const refreshLocalDevice = async (): Promise<void> => {
+      try {
+        const info = await new SystemService().getLocalDeviceInfo()
+        if (active) setLocalDevice(info)
+      } catch (error) {
+        if (active) {
+          notify(
+            error instanceof Error ? error.message : 'No se pudo consultar el agente local.',
+            'error'
+          )
+        }
+      }
+    }
+
+    const unsubscribe = window.jremote?.onAgentEvent((event) => {
+      void refreshLocalDevice()
+      if (event.type === 'error' && event.message) notify(event.message, 'error')
+      const lanDevice = event.data
+      if (event.type === 'lan-device' && lanDevice?.status === 'removed') {
+        const id = lanDevice.id
+        if (typeof id === 'string') {
+          setLanDevices((current) => current.filter((device) => device.id !== id))
+        }
+      } else if (event.type === 'lan-device' && isLanDevice(lanDevice)) {
+        setLanDevices((current) => {
+          const updated = current.filter((device) => device.id !== lanDevice.id)
+          return [...updated, lanDevice].sort((left, right) => left.name.localeCompare(right.name))
+        })
+      }
+    })
+    void refreshLocalDevice()
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
+  }, [notify])
+
+  useEffect(() => {
+    let active = true
     if (!authInitializationRef.current) {
       const url = new URL(window.location.href)
       const oauthCode = url.searchParams.get('oauth_code')
@@ -91,11 +140,15 @@ function App(): React.JSX.Element {
           )
         }
 
-        if (oauthError) setAuthError(oauthError)
+        if (oauthError) {
+          setAuthError(oauthError)
+          setSignInOpen(true)
+        }
         if (oauthCode) {
           try {
             const user = await authService.exchangeGoogleCode(oauthCode)
             updateAccount(user)
+            setSignInOpen(false)
             setBackendAvailable(true)
             setBackendError(null)
             try {
@@ -352,6 +405,7 @@ function App(): React.JSX.Element {
     try {
       const user = await authService.signIn(email, password)
       updateAccount(user)
+      setSignInOpen(false)
       setBackendAvailable(true)
       setBackendError(null)
       setAuthError(null)
@@ -417,7 +471,7 @@ function App(): React.JSX.Element {
 
   const copyLocalId = async (): Promise<void> => {
     if (!localDevice?.id) {
-      notify('Este equipo aún no tiene un agente JRemote registrado.', 'info')
+      notify('La identidad LAN de este equipo todavía no está disponible.', 'info')
       return
     }
     try {
@@ -431,32 +485,6 @@ function App(): React.JSX.Element {
 
   const pendingFeature = (feature: string): void => {
     notify(`${feature}: pendiente de integración. Esta acción no se ha ejecutado.`, 'info')
-  }
-
-  if (!authReady) {
-    return (
-      <SignInPage
-        busy
-        error={null}
-        backendAvailable
-        backendError={null}
-        onSignIn={signIn}
-        onGoogleSignIn={signInWithGoogle}
-      />
-    )
-  }
-
-  if (!account) {
-    return (
-      <SignInPage
-        busy={authBusy}
-        error={authError}
-        backendAvailable={backendAvailable}
-        backendError={backendError}
-        onSignIn={signIn}
-        onGoogleSignIn={signInWithGoogle}
-      />
-    )
   }
 
   const page = (): React.JSX.Element => {
@@ -483,6 +511,7 @@ function App(): React.JSX.Element {
         return (
           <DevicesPage
             devices={devices}
+            lanDevices={lanDevices}
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
             onToggleFavorite={toggleFavorite}
@@ -553,6 +582,7 @@ function App(): React.JSX.Element {
       user={account}
       backendAvailable={backendAvailable}
       backendError={backendError}
+      onSignIn={() => setSignInOpen(true)}
       onSignOut={() => void signOut()}
     >
       {page()}
@@ -567,8 +597,46 @@ function App(): React.JSX.Element {
           onConnect={() => void authenticate()}
         />
       )}
+      {signInOpen && (
+        <SignInPage
+          busy={authBusy}
+          error={authError}
+          backendAvailable={backendAvailable}
+          backendError={backendError}
+          onSignIn={signIn}
+          onGoogleSignIn={signInWithGoogle}
+          modal
+          onClose={() => {
+            if (!authBusy) setSignInOpen(false)
+          }}
+        />
+      )}
       {toast && <ToastView toast={toast} onClose={() => setToast(null)} />}
     </AppShell>
+  )
+}
+
+function isLanDevice(
+  value: Record<string, unknown> | undefined
+): value is Record<string, unknown> & LanDevice {
+  if (!value) return false
+  const operatingSystem = value.operatingSystem
+  return (
+    typeof value.id === 'string' &&
+    /^[\da-f]{64}$/i.test(value.id) &&
+    typeof value.name === 'string' &&
+    (operatingSystem === 'Windows' ||
+      operatingSystem === 'macOS' ||
+      operatingSystem === 'Linux' ||
+      operatingSystem === 'Unknown') &&
+    typeof value.ipAddress === 'string' &&
+    (value.status === 'online' || value.status === 'offline') &&
+    typeof value.lastSeenMs === 'number' &&
+    Number.isFinite(value.lastSeenMs) &&
+    typeof value.protocolVersion === 'number' &&
+    Number.isInteger(value.protocolVersion) &&
+    typeof value.fingerprint === 'string' &&
+    value.fingerprint === value.id
   )
 }
 

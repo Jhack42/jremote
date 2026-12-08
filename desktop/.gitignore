@@ -1,6 +1,7 @@
 node_modules
 dist
 out
+resources/bin/jremote-agent
 .DS_Store
 .eslintcache
 *.log*
