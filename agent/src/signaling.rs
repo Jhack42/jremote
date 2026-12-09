@@ -1623,6 +1623,84 @@ async fn send_screen(
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct JpegVideoSettings {
+    width: u32,
+    height: u32,
+    fps: u32,
+    quality: u8,
+}
+
+#[cfg(not(target_os = "linux"))]
+impl JpegVideoSettings {
+    fn from_command(command: &Value) -> Option<Self> {
+        match command.get("type").and_then(Value::as_str)? {
+            "video-settings" => {
+                let height = command
+                    .get("height")
+                    .and_then(Value::as_u64)
+                    .and_then(|height| u32::try_from(height).ok())?;
+                let fps = command
+                    .get("fps")
+                    .and_then(Value::as_u64)
+                    .and_then(|fps| u32::try_from(fps).ok())?;
+                let width = match height {
+                    360 => 640,
+                    480 => 854,
+                    720 => 1280,
+                    900 => 1600,
+                    1080 => 1920,
+                    _ => return None,
+                };
+                if !matches!(fps, 15 | 24 | 30 | 45 | 60) {
+                    return None;
+                }
+                Some(Self {
+                    width,
+                    height,
+                    fps,
+                    quality: 65,
+                })
+            }
+            "quality" => match command.get("profile").and_then(Value::as_str)? {
+                "balanced" | "quality" => Some(Self {
+                    width: 1920,
+                    height: 1080,
+                    fps: 30,
+                    quality: 65,
+                }),
+                "performance" | "smooth" => Some(Self {
+                    width: 1920,
+                    height: 1080,
+                    fps: 60,
+                    quality: 65,
+                }),
+                "economy" => Some(Self {
+                    width: 1280,
+                    height: 720,
+                    fps: 30,
+                    quality: 55,
+                }),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+impl Default for JpegVideoSettings {
+    fn default() -> Self {
+        Self {
+            width: 1920,
+            height: 1080,
+            fps: 30,
+            quality: 65,
+        }
+    }
+}
+
 async fn data_channel_is_closing(channel: &dyn DataChannel) -> bool {
     matches!(
         channel.ready_state().await,
@@ -1706,7 +1784,8 @@ async fn send_screen_jpeg(
     progress: AgentProgress,
     mut last_progress_sequence: u64,
 ) -> std::result::Result<(), String> {
-    let mut ticker = interval(Duration::from_millis(250));
+    let mut settings = JpegVideoSettings::default();
+    let mut ticker = interval(Duration::from_secs_f64(1.0 / f64::from(settings.fps)));
     let mut progress_ticker = interval(Duration::from_millis(250));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     progress_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -1721,6 +1800,19 @@ async fn send_screen_jpeg(
         json!({ "captureProvider": capture.provider_name() }),
     );
     flush_agent_progress(&channel, &progress, &mut last_progress_sequence, session_id).await;
+    channel
+        .send_text(
+            &json!({
+                "type": "video-mode",
+                "mode": "jpeg",
+                "profile": "custom",
+                "height": settings.height,
+                "fps": settings.fps
+            })
+            .to_string(),
+        )
+        .await
+        .map_err(|error| format!("No se pudo informar el modo JPEG al visor: {error}"))?;
 
     let result = loop {
         tokio::select! {
@@ -1747,12 +1839,69 @@ async fn send_screen_jpeg(
                     Some(DataChannelEvent::OnError) => {
                         break Err("El canal WebRTC de pantalla informó un error.".to_owned());
                     }
+                    Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
+                        match serde_json::from_slice::<Value>(&message.data) {
+                            Ok(command) => {
+                                let is_video_setting = matches!(
+                                    command.get("type").and_then(Value::as_str),
+                                    Some("video-settings" | "quality")
+                                );
+                                if let Some(requested) = JpegVideoSettings::from_command(&command)
+                                {
+                                    if requested == settings {
+                                        continue;
+                                    }
+                                    settings = requested;
+                                    ticker = interval(Duration::from_secs_f64(
+                                        1.0 / f64::from(settings.fps),
+                                    ));
+                                    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+                                    info!(
+                                        session_id,
+                                        height = settings.height,
+                                        fps = settings.fps,
+                                        "Se actualizaron las preferencias de vídeo JPEG."
+                                    );
+                                    channel
+                                        .send_text(
+                                            &json!({
+                                                "type": "video-mode",
+                                                "mode": "jpeg",
+                                                "profile": "custom",
+                                                "height": settings.height,
+                                                "fps": settings.fps
+                                            })
+                                            .to_string(),
+                                        )
+                                        .await
+                                        .map_err(|error| {
+                                            format!(
+                                                "No se pudo confirmar el modo JPEG al visor: {error}"
+                                            )
+                                        })?;
+                                } else if is_video_setting {
+                                    warn!(
+                                        session_id,
+                                        "El visor solicitó una resolución o FPS no compatibles."
+                                    );
+                                }
+                            }
+                            Err(error) => warn!(
+                                session_id,
+                                reason = %error,
+                                "Se ignoró un mensaje de control con formato no válido."
+                            ),
+                        }
+                    }
                     Some(DataChannelEvent::OnMessage(_)) => {}
                     _ => {}
                 }
             }
             _ = ticker.tick(), if opened => {
-                let jpeg = match capture.next_jpeg().await {
+                let jpeg = match capture
+                    .next_jpeg_with_settings(settings.width, settings.height, settings.quality)
+                    .await
+                {
                     Ok(jpeg) => {
                         if consecutive_capture_errors > 0 {
                             progress.record(
@@ -3233,6 +3382,8 @@ fn bounded_detail(detail: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "linux"))]
+    use super::JpegVideoSettings;
     use super::{
         AgentProgress, MAX_AGENT_PROGRESS_EVENTS, access_capabilities_payload, sdp_video_codecs,
         send_frame, shutdown_is_allowed,
@@ -3247,6 +3398,42 @@ mod tests {
         assert_eq!(
             std::mem::size_of::<u32>() + 2 * std::mem::size_of::<u16>(),
             8
+        );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn jpeg_transport_applies_supported_resolution_and_fps_settings() {
+        let settings = JpegVideoSettings::from_command(&serde_json::json!({
+            "type": "video-settings",
+            "height": 720,
+            "fps": 45
+        }))
+        .expect("supported video settings should be accepted");
+
+        assert_eq!(settings.width, 1280);
+        assert_eq!(settings.height, 720);
+        assert_eq!(settings.fps, 45);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn jpeg_transport_rejects_unsupported_video_settings() {
+        assert!(
+            JpegVideoSettings::from_command(&serde_json::json!({
+                "type": "video-settings",
+                "height": 1440,
+                "fps": 30
+            }))
+            .is_none()
+        );
+        assert!(
+            JpegVideoSettings::from_command(&serde_json::json!({
+                "type": "video-settings",
+                "height": 1080,
+                "fps": 120
+            }))
+            .is_none()
         );
     }
 

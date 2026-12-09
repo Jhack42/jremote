@@ -66,6 +66,13 @@ usa `src/capture/windows.rs` con XCap y la composición del cursor del sistema.
 El administrador y la codificación de frames compartidos permanecen en
 `src/capture.rs`.
 
+En Windows, la transmisión usa JPEG sobre el DataChannel. El agente aplica las
+preferencias de resolución y FPS que envía el visor; la cadencia inicial es
+30 FPS y las dimensiones JPEG se limitan a la resolución seleccionada sin
+ampliar pantallas de menor resolución. La captura/compresión puede reducir los
+FPS efectivos si el equipo no alcanza la cadencia solicitada. A diferencia de
+Linux, Windows aún no usa el encoder H.264/RTP.
+
 Durante una captura portal, la ausencia temporal de frames ya no cierra la
 sesión WebRTC. El agente registra los estados del stream PipeWire y los tiempos
 sin frames, informa al visor y, tras varios timeouts, intenta reabrir el remote

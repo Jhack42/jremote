@@ -5,7 +5,7 @@ use std::time::Duration;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use image::{DynamicImage, RgbaImage};
+use image::{DynamicImage, RgbaImage, imageops::FilterType};
 #[cfg(target_os = "windows")]
 use tracing::warn;
 
@@ -14,8 +14,8 @@ mod linux;
 #[cfg(target_os = "windows")]
 mod windows;
 
-const MAX_WIDTH: u32 = 1600;
-const MAX_HEIGHT: u32 = 900;
+const MAX_WIDTH: u32 = 1920;
+const MAX_HEIGHT: u32 = 1080;
 const MAX_JPEG_SIZE: usize = 4 * 1024 * 1024;
 #[cfg(target_os = "linux")]
 const PORTAL_FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
@@ -100,12 +100,27 @@ impl CaptureManager {
     }
 
     pub async fn next_jpeg(&mut self) -> CaptureResult<Vec<u8>> {
-        let frame = self.next_frame().await?;
-        Self::encode_jpeg_frame(frame).await
+        self.next_jpeg_with_settings(MAX_WIDTH, MAX_HEIGHT, 65)
+            .await
     }
 
-    pub async fn encode_jpeg_frame(frame: RgbaImage) -> CaptureResult<Vec<u8>> {
-        tokio::task::spawn_blocking(move || encode_jpeg(frame))
+    pub async fn next_jpeg_with_settings(
+        &mut self,
+        max_width: u32,
+        max_height: u32,
+        quality: u8,
+    ) -> CaptureResult<Vec<u8>> {
+        let frame = self.next_frame().await?;
+        Self::encode_jpeg_frame(frame, max_width, max_height, quality).await
+    }
+
+    pub async fn encode_jpeg_frame(
+        frame: RgbaImage,
+        max_width: u32,
+        max_height: u32,
+        quality: u8,
+    ) -> CaptureResult<Vec<u8>> {
+        tokio::task::spawn_blocking(move || encode_jpeg(frame, max_width, max_height, quality))
             .await
             .map_err(|error| format!("Falló el worker de codificación JPEG: {error}"))?
     }
@@ -221,14 +236,59 @@ fn capture_xcap_frame(monitor: &xcap::Monitor, x: i32, y: i32) -> CaptureResult<
     Ok(frame)
 }
 
-fn encode_jpeg(frame: RgbaImage) -> CaptureResult<Vec<u8>> {
-    let scaled = DynamicImage::ImageRgba8(frame).thumbnail(MAX_WIDTH, MAX_HEIGHT);
+fn encode_jpeg(
+    frame: RgbaImage,
+    max_width: u32,
+    max_height: u32,
+    quality: u8,
+) -> CaptureResult<Vec<u8>> {
+    let max_width = max_width.clamp(1, MAX_WIDTH);
+    let max_height = max_height.clamp(1, MAX_HEIGHT);
+    let (width, height) = frame.dimensions();
+    let scale = (max_width as f64 / f64::from(width))
+        .min(max_height as f64 / f64::from(height))
+        .min(1.0);
+    let scaled = if scale < 1.0 {
+        let scaled_width = (f64::from(width) * scale).round().max(1.0) as u32;
+        let scaled_height = (f64::from(height) * scale).round().max(1.0) as u32;
+        DynamicImage::ImageRgba8(frame).resize_exact(
+            scaled_width,
+            scaled_height,
+            FilterType::Triangle,
+        )
+    } else {
+        DynamicImage::ImageRgba8(frame)
+    };
     let mut jpeg = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 65)
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality.clamp(1, 100))
         .encode_image(&scaled)
         .map_err(|error| error.to_string())?;
     if jpeg.len() > MAX_JPEG_SIZE {
         return Err("La captura supera el tamaño máximo permitido.".to_owned());
     }
     Ok(jpeg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_jpeg;
+    use image::{GenericImageView, ImageBuffer, Rgba};
+
+    #[test]
+    fn jpeg_encoding_respects_requested_output_dimensions() {
+        let frame = ImageBuffer::from_pixel(640, 360, Rgba([0, 0, 0, 255]));
+        let jpeg = encode_jpeg(frame, 128, 72, 65).expect("frame should encode");
+        let decoded = image::load_from_memory(&jpeg).expect("JPEG should decode");
+
+        assert_eq!(decoded.dimensions(), (128, 72));
+    }
+
+    #[test]
+    fn jpeg_encoding_does_not_upscale_small_screens() {
+        let frame = ImageBuffer::from_pixel(640, 360, Rgba([0, 0, 0, 255]));
+        let jpeg = encode_jpeg(frame, 1920, 1080, 65).expect("frame should encode");
+        let decoded = image::load_from_memory(&jpeg).expect("JPEG should decode");
+
+        assert_eq!(decoded.dimensions(), (640, 360));
+    }
 }
