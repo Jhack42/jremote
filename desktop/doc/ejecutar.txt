@@ -13,8 +13,8 @@ git add .
 git commit -m "ci: add multiplatform release workflow"
 git push origin main
 
-git tag v1.0.2
-git push origin v1.0.2
+git tag v1.0.5
+git push origin v1.0.5
 
 
 

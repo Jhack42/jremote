@@ -2830,7 +2830,14 @@ async fn send_screen_linux(
                             .saturating_add(submit_started.elapsed().as_nanos().min(u64::MAX as u128) as u64);
                     }
                 } else if jpeg_fallback_requested {
-                    let jpeg = match CaptureManager::encode_jpeg_frame(frame).await {
+                    let jpeg = match CaptureManager::encode_jpeg_frame(
+                        frame,
+                        profile.width(),
+                        profile.height(),
+                        65,
+                    )
+                    .await
+                    {
                         Ok(jpeg) => jpeg,
                         Err(error) => {
                             warn!(session_id, reason = %error, "No se pudo codificar el frame JPEG.");

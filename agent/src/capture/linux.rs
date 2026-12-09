@@ -1077,7 +1077,7 @@ mod tests {
     #[test]
     fn jpeg_encoding_respects_the_frame_dimension_limit() {
         let frame = RgbaImage::from_pixel(2000, 1200, image::Rgba([32, 64, 96, 255]));
-        let jpeg = encode_jpeg(frame).expect("frame should encode");
+        let jpeg = encode_jpeg(frame, 1500, 900, 65).expect("frame should encode");
         let decoded = image::load_from_memory(&jpeg).expect("jpeg should decode");
         assert_eq!((decoded.width(), decoded.height()), (1500, 900));
     }
