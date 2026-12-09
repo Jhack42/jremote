@@ -58,6 +58,13 @@ impl<T> LatestFrameQueue<T> {
         self.changed.notify_one();
     }
 
+    fn try_next(&self) -> Option<CaptureResult<T>> {
+        self.frame
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         self.changed.notify_one();
@@ -66,12 +73,7 @@ impl<T> LatestFrameQueue<T> {
     async fn next(&self) -> Option<CaptureResult<T>> {
         loop {
             let notified = self.changed.notified();
-            if let Some(frame) = self
-                .frame
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take()
-            {
+            if let Some(frame) = self.try_next() {
                 return Some(frame);
             }
             if self.closed.load(Ordering::Acquire) {
@@ -208,6 +210,7 @@ mod portal {
         buffer_errors_before_recovery: u64,
         empty_dequeues_before_recovery: u64,
         last_error_before_recovery: Option<String>,
+        last_frame: Option<RgbaImage>,
     }
 
     struct PipeWireWorker {
@@ -404,9 +407,29 @@ mod portal {
                     buffer_errors_before_recovery: 0,
                     empty_dequeues_before_recovery: 0,
                     last_error_before_recovery: None,
+                    last_frame: first_frame.clone(),
                 },
                 first_frame,
             ))
+        }
+
+        async fn deliver_frame(&mut self, frame: PipeWireFrame) -> CaptureResult<RgbaImage> {
+            let frame = convert_pipewire_frame(frame).await?;
+            if let Some(recovery_started_at) = self.recovery_started_at.take() {
+                self.last_recovery_ms = Some(
+                    recovery_started_at
+                        .elapsed()
+                        .as_millis()
+                        .min(u128::from(u64::MAX)) as u64,
+                );
+                info!(
+                    successful_recoveries = self.successful_recoveries,
+                    recovery_ms = self.last_recovery_ms,
+                    "PipeWire volvió a entregar un frame después de la recuperación."
+                );
+            }
+            self.last_frame = Some(frame.clone());
+            Ok(frame)
         }
 
         async fn recover_stream(&mut self) -> CaptureResult<bool> {
@@ -483,23 +506,20 @@ mod portal {
         }
 
         async fn next_frame(&mut self) -> CaptureResult<RgbaImage> {
+            if let Some(frame) = self.worker.frames.try_next() {
+                return match frame {
+                    Ok(frame) => self.deliver_frame(frame).await,
+                    Err(error) => Err(error),
+                };
+            }
+            if self.recovery_started_at.is_none()
+                && let Some(frame) = &self.last_frame
+            {
+                return Ok(frame.clone());
+            }
+
             match tokio::time::timeout(PIPEWIRE_FRAME_TIMEOUT, self.worker.frames.next()).await {
-                Ok(Some(Ok(frame))) => {
-                    if let Some(recovery_started_at) = self.recovery_started_at.take() {
-                        self.last_recovery_ms = Some(
-                            recovery_started_at
-                                .elapsed()
-                                .as_millis()
-                                .min(u128::from(u64::MAX)) as u64,
-                        );
-                        info!(
-                            successful_recoveries = self.successful_recoveries,
-                            recovery_ms = self.last_recovery_ms,
-                            "PipeWire volvió a entregar un frame después de la recuperación."
-                        );
-                    }
-                    convert_pipewire_frame(frame).await
-                }
+                Ok(Some(Ok(frame))) => self.deliver_frame(frame).await,
                 Ok(Some(Err(error))) => Err(error),
                 Ok(None) => Err("El stream de captura PipeWire se desconectó.".to_owned()),
                 Err(_) => {
@@ -1020,6 +1040,25 @@ mod tests {
             .expect("latest frame should be valid");
 
         assert_eq!(latest.get_pixel(0, 0).0, [2, 0, 0, 255]);
+    }
+
+    #[test]
+    fn latest_frame_queue_can_be_checked_without_waiting() {
+        let queue = LatestFrameQueue::<RgbaImage>::default();
+        assert!(queue.try_next().is_none());
+
+        queue.replace(Ok(RgbaImage::from_pixel(1, 1, image::Rgba([1, 0, 0, 255]))));
+
+        assert_eq!(
+            queue
+                .try_next()
+                .expect("queued frame should be available")
+                .expect("queued frame should be valid")
+                .get_pixel(0, 0)
+                .0,
+            [1, 0, 0, 255]
+        );
+        assert!(queue.try_next().is_none());
     }
 
     #[tokio::test]
