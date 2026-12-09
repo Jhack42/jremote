@@ -3,6 +3,8 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
+#[cfg(target_os = "windows")]
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use image::{DynamicImage, RgbaImage, imageops::FilterType};
@@ -34,6 +36,10 @@ pub(crate) struct CaptureDiagnostics {
     pub(crate) last_error: Option<String>,
     pub(crate) successful_recoveries: u64,
     pub(crate) last_recovery_ms: Option<u64>,
+    #[cfg(target_os = "windows")]
+    pub(crate) cursor_visible: Option<bool>,
+    #[cfg(target_os = "windows")]
+    pub(crate) cursor_error: Option<String>,
 }
 
 #[async_trait]
@@ -136,6 +142,15 @@ impl CaptureManager {
 
 struct XCapCapture {
     requests: std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<CaptureResult<RgbaImage>>>,
+    #[cfg(target_os = "windows")]
+    cursor_diagnostics: Arc<Mutex<WindowsCursorDiagnostics>>,
+}
+
+#[cfg(target_os = "windows")]
+#[derive(Default)]
+struct WindowsCursorDiagnostics {
+    visible: Option<bool>,
+    error: Option<String>,
 }
 
 impl XCapCapture {
@@ -144,6 +159,10 @@ impl XCapCapture {
             std::sync::mpsc::channel::<tokio::sync::oneshot::Sender<CaptureResult<RgbaImage>>>();
         let (initialized_sender, initialized_receiver) =
             std::sync::mpsc::sync_channel::<CaptureResult<RgbaImage>>(1);
+        #[cfg(target_os = "windows")]
+        let cursor_diagnostics = Arc::new(Mutex::new(WindowsCursorDiagnostics::default()));
+        #[cfg(target_os = "windows")]
+        let worker_cursor_diagnostics = Arc::clone(&cursor_diagnostics);
         std::thread::Builder::new()
             .name("jremote-xcap".to_owned())
             .spawn(move || {
@@ -163,7 +182,13 @@ impl XCapCapture {
                         .ok_or_else(|| "No se encontró una pantalla para capturar.".to_owned())?;
                     let monitor_x = monitor.x().map_err(|error| error.to_string())?;
                     let monitor_y = monitor.y().map_err(|error| error.to_string())?;
-                    let first_frame = capture_xcap_frame(&monitor, monitor_x, monitor_y)?;
+                    let first_frame = capture_xcap_frame(
+                        &monitor,
+                        monitor_x,
+                        monitor_y,
+                        #[cfg(target_os = "windows")]
+                        &worker_cursor_diagnostics,
+                    )?;
                     Ok::<_, String>((monitor, monitor_x, monitor_y, first_frame))
                 })();
 
@@ -173,8 +198,13 @@ impl XCapCapture {
                             return;
                         }
                         while let Ok(response) = request_receiver.recv() {
-                            let _ =
-                                response.send(capture_xcap_frame(&monitor, monitor_x, monitor_y));
+                            let _ = response.send(capture_xcap_frame(
+                                &monitor,
+                                monitor_x,
+                                monitor_y,
+                                #[cfg(target_os = "windows")]
+                                &worker_cursor_diagnostics,
+                            ));
                         }
                     }
                     Err(error) => {
@@ -190,6 +220,8 @@ impl XCapCapture {
         Ok((
             Self {
                 requests: request_sender,
+                #[cfg(target_os = "windows")]
+                cursor_diagnostics,
             },
             first_frame,
         ))
@@ -200,6 +232,19 @@ impl XCapCapture {
 impl ScreenCapture for XCapCapture {
     fn provider_name(&self) -> &'static str {
         "xcap"
+    }
+
+    #[cfg(target_os = "windows")]
+    fn diagnostics(&self) -> CaptureDiagnostics {
+        let diagnostics = self
+            .cursor_diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        CaptureDiagnostics {
+            cursor_visible: diagnostics.visible,
+            cursor_error: diagnostics.error.clone(),
+            ..Default::default()
+        }
     }
 
     async fn next_frame(&mut self) -> CaptureResult<RgbaImage> {
@@ -220,15 +265,31 @@ async fn initialize_xcap_capture() -> CaptureResult<(Box<dyn ScreenCapture>, Opt
     result.map(|(provider, frame)| (Box::new(provider) as Box<dyn ScreenCapture>, Some(frame)))
 }
 
-fn capture_xcap_frame(monitor: &xcap::Monitor, x: i32, y: i32) -> CaptureResult<RgbaImage> {
+fn capture_xcap_frame(
+    monitor: &xcap::Monitor,
+    x: i32,
+    y: i32,
+    #[cfg(target_os = "windows")] cursor_diagnostics: &Mutex<WindowsCursorDiagnostics>,
+) -> CaptureResult<RgbaImage> {
     let frame = monitor.capture_image().map_err(|error| error.to_string())?;
     #[cfg(target_os = "windows")]
     let mut frame = frame;
     #[cfg(target_os = "windows")]
-    if let Err(error) = windows::draw_windows_cursor(&mut frame, x, y) {
-        static CURSOR_CAPTURE_WARNING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-        if CURSOR_CAPTURE_WARNING.set(()).is_ok() {
-            warn!(reason = %error, "No se pudo incluir el cursor del sistema en la captura.");
+    {
+        let (visible, error) = match windows::draw_windows_cursor(&mut frame, x, y) {
+            Ok(visible) => (Some(visible), None),
+            Err(error) => (None, Some(error)),
+        };
+        let mut diagnostics = cursor_diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        diagnostics.visible = visible;
+        diagnostics.error = error.clone();
+        if let Some(error) = error {
+            static CURSOR_CAPTURE_WARNING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            if CURSOR_CAPTURE_WARNING.set(()).is_ok() {
+                warn!(reason = %error, "No se pudo incluir el cursor del sistema en la captura.");
+            }
         }
     }
     #[cfg(not(target_os = "windows"))]

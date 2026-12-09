@@ -15,7 +15,7 @@ pub(super) fn draw_windows_cursor(
     frame: &mut RgbaImage,
     monitor_x: i32,
     monitor_y: i32,
-) -> CaptureResult<()> {
+) -> CaptureResult<bool> {
     use std::{mem::size_of, ptr::null_mut, slice};
     use windows_sys::Win32::{
         Foundation::POINT,
@@ -41,7 +41,7 @@ pub(super) fn draw_windows_cursor(
         return Err(win32_error("GetCursorInfo"));
     }
     if cursor.flags & CURSOR_SHOWING == 0 {
-        return Ok(());
+        return Ok(false);
     }
     let mut cursor_position = POINT::default();
     if unsafe { GetPhysicalCursorPos(&mut cursor_position) } == 0 {
@@ -147,5 +147,5 @@ pub(super) fn draw_windows_cursor(
     if !cursor_drawn {
         return Err(win32_error("DrawIconEx"));
     }
-    Ok(())
+    Ok(true)
 }

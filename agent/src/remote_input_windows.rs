@@ -2,6 +2,7 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tracing::{info, warn};
@@ -14,6 +15,14 @@ pub(super) enum RemoteInputCommand {
     PointerButton { button: i32, pressed: bool },
     PointerScroll { dx: f64, dy: f64 },
     KeyboardKey { code: String, pressed: bool },
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PointerPosition {
+    pub x: f64,
+    pub y: f64,
+    pub screen_width: i32,
+    pub screen_height: i32,
 }
 
 pub(super) fn parse_message(
@@ -145,16 +154,64 @@ pub(super) async fn receive_pointer_channel(
                     {
                         return Err("invalid-pointer");
                     }
-                    Ok((sequence, x, y))
+                    let sent_at_ms = value
+                        .get("sentAtMs")
+                        .and_then(Value::as_f64)
+                        .filter(|sent_at_ms| sent_at_ms.is_finite() && *sent_at_ms >= 0.0)
+                        .ok_or("invalid-timestamp")?;
+                    Ok((sequence, x, y, sent_at_ms))
                 })();
                 match parsed {
-                    Ok((sequence, x, y)) => {
+                    Ok((sequence, x, y, sent_at_ms)) => {
                         last_sequence = sequence;
-                        if control_authorized.load(Ordering::Acquire)
+                        let received_at = Instant::now();
+                        let (status, position, error) = if control_authorized
+                            .load(Ordering::Acquire)
                             && control_enabled.load(Ordering::Acquire)
-                            && let Err(error) = move_pointer(x, y)
                         {
-                            warn!(session_id, reason = %error, "No se pudo mover el puntero remoto.");
+                            match move_pointer(x, y) {
+                                Ok(position) => ("applied", Some(position), None),
+                                Err(error) => {
+                                    warn!(session_id, reason = %error, "No se pudo mover el puntero remoto.");
+                                    ("error", None, Some(error))
+                                }
+                            }
+                        } else if !control_authorized.load(Ordering::Acquire) {
+                            ("denied", None, Some("control-not-authorized".to_owned()))
+                        } else {
+                            ("disabled", None, Some("control-not-enabled".to_owned()))
+                        };
+                        let mut acknowledgement = json!({
+                            "type": "remote-pointer-ack",
+                            "v": 1,
+                            "seq": sequence,
+                            "status": status,
+                            "requestedX": x,
+                            "requestedY": y,
+                            "clientSentAtMs": sent_at_ms,
+                            "appliedAtUnixMs": SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs_f64() * 1000.0,
+                            "receiveToApplyMs": received_at.elapsed().as_secs_f64() * 1000.0,
+                            "inputMethod": "SendInput"
+                        });
+                        if let Some(position) = position {
+                            acknowledgement["appliedX"] = json!(position.x);
+                            acknowledgement["appliedY"] = json!(position.y);
+                            acknowledgement["screenWidth"] = json!(position.screen_width);
+                            acknowledgement["screenHeight"] = json!(position.screen_height);
+                        }
+                        if let Some(error) = error {
+                            acknowledgement["error"] = json!(error);
+                        }
+                        if let Err(error) = channel.send_text(&acknowledgement.to_string()).await {
+                            warn!(
+                                session_id,
+                                sequence,
+                                reason = %error,
+                                "No se pudo confirmar la posición del puntero remoto."
+                            );
                         }
                     }
                     Err(reason) => {
@@ -245,7 +302,35 @@ pub(super) fn scroll(dx: f64, dy: f64) -> Result<(), String> {
     send_inputs(&inputs)
 }
 
-fn move_pointer(x: f64, y: f64) -> Result<(), String> {
+pub(super) fn current_pointer_position() -> Result<PointerPosition, String> {
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        UI::WindowsAndMessaging::{
+            GetPhysicalCursorPos, GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+        },
+    };
+
+    let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if width <= 0 || height <= 0 {
+        return Err("No se pudieron consultar las dimensiones de pantalla.".to_owned());
+    }
+    let mut position = POINT::default();
+    if unsafe { GetPhysicalCursorPos(&mut position) } == 0 {
+        return Err(format!(
+            "No se pudo consultar la posición física del cursor: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(PointerPosition {
+        x: (f64::from(position.x) / f64::from(width.saturating_sub(1).max(1))).clamp(0.0, 1.0),
+        y: (f64::from(position.y) / f64::from(height.saturating_sub(1).max(1))).clamp(0.0, 1.0),
+        screen_width: width,
+        screen_height: height,
+    })
+}
+
+fn move_pointer(x: f64, y: f64) -> Result<PointerPosition, String> {
     use windows_sys::Win32::UI::{
         Input::KeyboardAndMouse::{
             INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEINPUT,
@@ -269,7 +354,8 @@ fn move_pointer(x: f64, y: f64) -> Result<(), String> {
             },
         },
     };
-    send_input(&input)
+    send_input(&input)?;
+    current_pointer_position()
 }
 
 fn send_input(

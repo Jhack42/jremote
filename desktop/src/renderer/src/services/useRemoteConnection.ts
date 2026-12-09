@@ -79,6 +79,24 @@ export interface CaptureDiagnostics {
   displayPowerSaveMode: number | null
   systemSuspended: boolean | null
   loginSessionActive: boolean | null
+  cursorVisible: boolean | null
+  cursorError: string | null
+}
+
+export interface RemotePointerDiagnostics {
+  channelState: RTCDataChannelState
+  status: 'waiting' | 'sent' | 'position' | 'applied' | 'denied' | 'disabled' | 'error'
+  sequence: number | null
+  requestedX: number | null
+  requestedY: number | null
+  appliedX: number | null
+  appliedY: number | null
+  screenWidth: number | null
+  screenHeight: number | null
+  confirmationMs: number | null
+  applyMs: number | null
+  inputMethod: string | null
+  error: string | null
 }
 
 interface RemoteFrameStatus {
@@ -156,7 +174,9 @@ function parseCaptureDiagnostics(value: unknown): CaptureDiagnostics | null {
     screenLocked: booleanOrNull(value.screenLocked),
     displayPowerSaveMode: numberOrNull(value.displayPowerSaveMode),
     systemSuspended: booleanOrNull(value.systemSuspended),
-    loginSessionActive: booleanOrNull(value.loginSessionActive)
+    loginSessionActive: booleanOrNull(value.loginSessionActive),
+    cursorVisible: booleanOrNull(value.cursorVisible),
+    cursorError: stringOrNull(value.cursorError)
   }
 }
 
@@ -276,16 +296,19 @@ function keyboardHidUsage(code: string): number | null {
 export function getRemotePointerPosition(
   video: HTMLVideoElement,
   clientX: number,
-  clientY: number
+  clientY: number,
+  frameDimensions?: { width: number; height: number }
 ): { x: number; y: number } | null {
-  if (!video.videoWidth || !video.videoHeight) return null
+  const sourceWidth = video.videoWidth || frameDimensions?.width || 0
+  const sourceHeight = video.videoHeight || frameDimensions?.height || 0
+  if (!sourceWidth || !sourceHeight) return null
   const bounds = video.getBoundingClientRect()
   const scale =
     getComputedStyle(video).objectFit === 'none'
       ? 1
-      : Math.min(bounds.width / video.videoWidth, bounds.height / video.videoHeight)
-  const width = video.videoWidth * scale
-  const height = video.videoHeight * scale
+      : Math.min(bounds.width / sourceWidth, bounds.height / sourceHeight)
+  const width = sourceWidth * scale
+  const height = sourceHeight * scale
   const left = bounds.left + (bounds.width - width) / 2
   const top = bounds.top + (bounds.height - height) / 2
   if (clientX < left || clientX > left + width || clientY < top || clientY > top + height) {
@@ -316,6 +339,7 @@ export function useRemoteConnection(
   frameStatus: RemoteFrameStatus
   agentProgressEvents: AgentProgressEvent[]
   captureDiagnostics: CaptureDiagnostics | null
+  pointerDiagnostics: RemotePointerDiagnostics
   captureStatus: 'unknown' | 'ready' | 'recovering' | 'unavailable'
   captureStatusMessage: string | null
   retry: () => void
@@ -346,6 +370,21 @@ export function useRemoteConnection(
   })
   const [agentProgressEvents, setAgentProgressEvents] = useState<AgentProgressEvent[]>([])
   const [captureDiagnostics, setCaptureDiagnostics] = useState<CaptureDiagnostics | null>(null)
+  const [pointerDiagnostics, setPointerDiagnostics] = useState<RemotePointerDiagnostics>({
+    channelState: 'connecting',
+    status: 'waiting',
+    sequence: null,
+    requestedX: null,
+    requestedY: null,
+    appliedX: null,
+    appliedY: null,
+    screenWidth: null,
+    screenHeight: null,
+    confirmationMs: null,
+    applyMs: null,
+    inputMethod: null,
+    error: null
+  })
   const [captureStatus, setCaptureStatus] = useState<
     'unknown' | 'ready' | 'recovering' | 'unavailable'
   >('unknown')
@@ -357,6 +396,7 @@ export function useRemoteConnection(
   const peerRef = useRef<WebRtcSession | null>(null)
   const sendSequence = useRef(0)
   const pointerSequence = useRef(0)
+  const pointerDiagnosticUpdatedAtRef = useRef(0)
   const pendingPointer = useRef<{ x: number; y: number } | null>(null)
   const pointerFrame = useRef<number | null>(null)
   const remoteStreamRef = useRef<MediaStream | null>(null)
@@ -452,6 +492,21 @@ export function useRemoteConnection(
     })
     setAgentProgressEvents([])
     setCaptureDiagnostics(null)
+    setPointerDiagnostics({
+      channelState: 'connecting',
+      status: 'waiting',
+      sequence: null,
+      requestedX: null,
+      requestedY: null,
+      appliedX: null,
+      appliedY: null,
+      screenWidth: null,
+      screenHeight: null,
+      confirmationMs: null,
+      applyMs: null,
+      inputMethod: null,
+      error: null
+    })
     setCaptureStatus('unknown')
     setCaptureStatusMessage(null)
     hasReceivedVideoFrameRef.current = false
@@ -487,6 +542,44 @@ export function useRemoteConnection(
     let statsTimer: number | null = null
     let statsInFlight = false
 
+    const receivePointerAcknowledgement = (payload: string): void => {
+      try {
+        const value: unknown = JSON.parse(payload)
+        if (!isRecord(value) || value.type !== 'remote-pointer-ack') return
+        const sequence = numberOrNull(value.seq)
+        if (sequence !== null && sequence < pointerSequence.current) return
+        const sentAtMs = numberOrNull(value.clientSentAtMs)
+        const receivedAtMs = Date.now()
+        const status =
+          value.status === 'position' ||
+          value.status === 'applied' ||
+          value.status === 'denied' ||
+          value.status === 'disabled' ||
+          value.status === 'error'
+            ? value.status
+            : numberOrNull(value.appliedX) !== null && numberOrNull(value.appliedY) !== null
+              ? 'applied'
+              : 'error'
+        setPointerDiagnostics((current) => ({
+          ...current,
+          status,
+          sequence,
+          requestedX: numberOrNull(value.requestedX),
+          requestedY: numberOrNull(value.requestedY),
+          appliedX: numberOrNull(value.appliedX),
+          appliedY: numberOrNull(value.appliedY),
+          screenWidth: numberOrNull(value.screenWidth),
+          screenHeight: numberOrNull(value.screenHeight),
+          confirmationMs: sentAtMs === null ? null : Math.max(0, receivedAtMs - sentAtMs),
+          applyMs: numberOrNull(value.receiveToApplyMs),
+          inputMethod: stringOrNull(value.inputMethod),
+          error: stringOrNull(value.error)
+        }))
+      } catch {
+        console.warn('[JRemote Desktop] Se ignoró una confirmación de puntero inválida.')
+      }
+    }
+
     const transport = new WebSocketSignalingTransport(
       connectionsService.signalingUrl(session.id),
       session.id,
@@ -505,8 +598,18 @@ export function useRemoteConnection(
       }
       if (channel.label === pointerChannelLabel) {
         pointerChannel.current = channel
+        setPointerDiagnostics((current) => ({ ...current, channelState: channel.readyState }))
+        channel.addEventListener('open', () => {
+          setPointerDiagnostics((current) => ({ ...current, channelState: 'open' }))
+        })
         channel.addEventListener('close', () => {
           if (pointerChannel.current === channel) pointerChannel.current = null
+          setPointerDiagnostics((current) => ({ ...current, channelState: 'closed' }))
+        })
+        channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+          if (active && typeof event.data === 'string') {
+            receivePointerAcknowledgement(event.data)
+          }
         })
         return
       }
@@ -560,7 +663,9 @@ export function useRemoteConnection(
         const message: unknown = JSON.parse(payload)
         if (typeof message !== 'object' || message === null || !('type' in message)) return
         const control = message as Record<string, unknown>
-        if (control.type === 'remote-input-status') {
+        if (control.type === 'remote-pointer-ack') {
+          receivePointerAcknowledgement(payload)
+        } else if (control.type === 'remote-input-status') {
           if (control.keyboardProtocol === 'usb-hid-evdev')
             keyboardProtocol.current = 'usb-hid-evdev'
           if (
@@ -1038,16 +1143,29 @@ export function useRemoteConnection(
         const current = pendingPointer.current
         if (!current || channel.readyState !== 'open') return
         try {
+          const sequence = ++pointerSequence.current
+          const sentAtMs = Date.now()
           channel.send(
             JSON.stringify({
               type: 'remote-pointer',
               v: 1,
-              seq: ++pointerSequence.current,
+              seq: sequence,
               x: current.x,
               y: current.y,
-              sentAtMs: Date.now()
+              sentAtMs
             })
           )
+          if (sentAtMs - pointerDiagnosticUpdatedAtRef.current >= 250) {
+            pointerDiagnosticUpdatedAtRef.current = sentAtMs
+            setPointerDiagnostics((diagnostics) => ({
+              ...diagnostics,
+              status: 'sent',
+              sequence,
+              requestedX: current.x,
+              requestedY: current.y,
+              error: null
+            }))
+          }
         } catch (error) {
           onError(
             error instanceof Error ? error.message : 'No se pudo enviar la posición del puntero.'
@@ -1102,6 +1220,7 @@ export function useRemoteConnection(
     frameStatus,
     agentProgressEvents,
     captureDiagnostics,
+    pointerDiagnostics,
     captureStatus,
     captureStatusMessage,
     retry,

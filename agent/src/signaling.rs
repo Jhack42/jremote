@@ -1862,6 +1862,8 @@ async fn send_screen_jpeg(
     let mut consecutive_capture_errors = 0_u8;
     let mut reported_first_capture_frame = false;
     #[cfg(target_os = "windows")]
+    let mut last_cursor_diagnostics: Option<(Option<bool>, Option<String>)> = None;
+    #[cfg(target_os = "windows")]
     let mut input_sequence = 0_u64;
     #[cfg(target_os = "windows")]
     let mut pressed_keys = HashSet::new();
@@ -1929,16 +1931,104 @@ async fn send_screen_jpeg(
                                                     if !control_authorized.load(Ordering::Acquire) {
                                                         remote_control_enabled.store(false, Ordering::Release);
                                                         send_remote_input_status(&channel, session_id, "denied", Some("control-not-authorized")).await;
+                                                        progress.record(
+                                                            "remote-input",
+                                                            "error",
+                                                            "Windows rechazó el control remoto porque la sesión no está autorizada.",
+                                                            json!({ "authorized": false, "inputMethod": "SendInput" }),
+                                                        );
+                                                        flush_agent_progress(
+                                                            &channel,
+                                                            &progress,
+                                                            &mut last_progress_sequence,
+                                                            session_id,
+                                                        )
+                                                        .await;
                                                         continue;
                                                     }
                                                     send_remote_input_status(&channel, session_id, "requesting", None).await;
                                                     remote_control_enabled.store(true, Ordering::Release);
                                                     send_remote_input_status(&channel, session_id, "ready", None).await;
+                                                    progress.record(
+                                                        "remote-input",
+                                                        "completed",
+                                                        "Control remoto de Windows habilitado; autorización confirmada y entrada mediante SendInput.",
+                                                        json!({
+                                                            "authorized": true,
+                                                            "inputMethod": "SendInput",
+                                                            "cursorCapture": "GetCursorInfo/DrawIconEx",
+                                                            "cursorPosition": "GetPhysicalCursorPos"
+                                                        }),
+                                                    );
+                                                    flush_agent_progress(
+                                                        &channel,
+                                                        &progress,
+                                                        &mut last_progress_sequence,
+                                                        session_id,
+                                                    )
+                                                    .await;
+                                                    match remote_input_windows::current_pointer_position() {
+                                                        Ok(position) => {
+                                                            let acknowledgement = json!({
+                                                                "type": "remote-pointer-ack",
+                                                                "v": 1,
+                                                                "seq": 0,
+                                                                "status": "position",
+                                                                "appliedX": position.x,
+                                                                "appliedY": position.y,
+                                                                "screenWidth": position.screen_width,
+                                                                "screenHeight": position.screen_height,
+                                                                "inputMethod": "SendInput",
+                                                                "appliedAtUnixMs": SystemTime::now()
+                                                                    .duration_since(UNIX_EPOCH)
+                                                                    .unwrap_or_default()
+                                                                    .as_secs_f64() * 1000.0
+                                                            });
+                                                            if let Err(error) = channel
+                                                                .send_text(&acknowledgement.to_string())
+                                                                .await
+                                                            {
+                                                                warn!(
+                                                                    session_id,
+                                                                    reason = %error,
+                                                                    "No se pudo informar la posición inicial del cursor Windows."
+                                                                );
+                                                            }
+                                                        }
+                                                        Err(error) => {
+                                                            progress.record(
+                                                                "remote-pointer",
+                                                                "warning",
+                                                                &format!("No se pudo leer la posición inicial del cursor Windows: {error}"),
+                                                                json!({ "inputMethod": "GetPhysicalCursorPos" }),
+                                                            );
+                                                            flush_agent_progress(
+                                                                &channel,
+                                                                &progress,
+                                                                &mut last_progress_sequence,
+                                                                session_id,
+                                                            )
+                                                            .await;
+                                                        }
+                                                    }
                                                 }
                                                 remote_input_windows::RemoteInputCommand::Disable => {
                                                     remote_control_enabled.store(false, Ordering::Release);
                                                     release_remote_input(&mut pressed_keys, &mut pressed_buttons);
                                                     send_remote_input_status(&channel, session_id, "disabled", None).await;
+                                                    progress.record(
+                                                        "remote-input",
+                                                        "info",
+                                                        "El visor desactivó el control remoto de Windows.",
+                                                        json!({ "authorized": control_authorized.load(Ordering::Acquire) }),
+                                                    );
+                                                    flush_agent_progress(
+                                                        &channel,
+                                                        &progress,
+                                                        &mut last_progress_sequence,
+                                                        session_id,
+                                                    )
+                                                    .await;
                                                 }
                                                 input if control_authorized.load(Ordering::Acquire)
                                                     && remote_control_enabled.load(Ordering::Acquire) =>
@@ -2116,6 +2206,73 @@ async fn send_screen_jpeg(
                         continue;
                     }
                 };
+                #[cfg(target_os = "windows")]
+                {
+                    let diagnostics = capture.diagnostics();
+                    let current = (
+                        diagnostics.cursor_visible,
+                        diagnostics.cursor_error.clone(),
+                    );
+                    if last_cursor_diagnostics.as_ref() != Some(&current) {
+                        last_cursor_diagnostics = Some(current);
+                        let (status, message) = match (
+                            diagnostics.cursor_visible,
+                            diagnostics.cursor_error.as_deref(),
+                        ) {
+                            (Some(true), _) => (
+                                "completed",
+                                "Windows detectó e integró el cursor del sistema en los frames.",
+                            ),
+                            (Some(false), _) => (
+                                "warning",
+                                "Windows informa que el cursor está oculto; se mostrará el cursor confirmado por el agente.",
+                            ),
+                            (_, Some(_)) => (
+                                "warning",
+                                "No se pudo integrar el cursor del sistema en la captura.",
+                            ),
+                            _ => ("active", "Esperando el estado del cursor de Windows."),
+                        };
+                        progress.record(
+                            "remote-pointer",
+                            status,
+                            message,
+                            json!({
+                                "captureProvider": capture.provider_name(),
+                                "cursorVisible": diagnostics.cursor_visible,
+                                "cursorError": diagnostics.cursor_error.clone(),
+                                "cursorCapture": "GetCursorInfo/DrawIconEx"
+                            }),
+                        );
+                        flush_agent_progress(
+                            &channel,
+                            &progress,
+                            &mut last_progress_sequence,
+                            session_id,
+                        )
+                        .await;
+                        if let Err(error) = channel
+                            .send_text(
+                                &json!({
+                                    "type": "capture-status",
+                                    "state": "ready",
+                                    "captureDiagnostics": {
+                                        "cursorVisible": diagnostics.cursor_visible,
+                                        "cursorError": diagnostics.cursor_error
+                                    }
+                                })
+                                .to_string(),
+                            )
+                            .await
+                        {
+                            warn!(
+                                session_id,
+                                reason = %error,
+                                "No se pudo informar el estado del cursor Windows."
+                            );
+                        }
+                    }
+                }
                 flush_agent_progress(
                     &channel,
                     &progress,

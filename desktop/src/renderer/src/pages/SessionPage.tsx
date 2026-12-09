@@ -26,7 +26,8 @@ function progressStageLabel(stage: string): string {
     'capture-recovery': 'Recuperación de captura',
     'video-encoder': 'Codificador de vídeo',
     'video-transport': 'Transporte de vídeo',
-    'remote-input': 'Control remoto'
+    'remote-input': 'Control remoto',
+    'remote-pointer': 'Cursor remoto'
   }
   return labels[stage] ?? stage.replaceAll('-', ' ')
 }
@@ -57,6 +58,7 @@ export function SessionPage({
 }: SessionPageProps): React.JSX.Element {
   const stageRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const frameImageRef = useRef<HTMLImageElement>(null)
   const activityButtonRef = useRef<HTMLButtonElement>(null)
   const activityCloseButtonRef = useRef<HTMLButtonElement>(null)
   const activityPanelRef = useRef<HTMLElement>(null)
@@ -72,8 +74,24 @@ export function SessionPage({
   const [audioVolume, setAudioVolume] = useState(1)
   const [hasRemoteAudio, setHasRemoteAudio] = useState(false)
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false)
+  const [frameDimensions, setFrameDimensions] = useState({ width: 0, height: 0 })
+  const [stageDimensions, setStageDimensions] = useState({ width: 0, height: 0 })
   const remote = useRemoteConnection(session, onError)
   const markVideoFramePresented = remote.markVideoFramePresented
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (!entry) return
+      setStageDimensions({
+        width: entry.contentRect.width,
+        height: entry.contentRect.height
+      })
+    })
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [])
 
   useEffect(() => {
     const stream = remote.stream
@@ -216,8 +234,19 @@ export function SessionPage({
 
   const onPointerMove = (event: React.PointerEvent<HTMLVideoElement>): void => {
     if (remote.inputStatus !== 'ready') return
-    const position = getRemotePointerPosition(event.currentTarget, event.clientX, event.clientY)
+    const frame = frameImageRef.current
+    const position = getRemotePointerPosition(event.currentTarget, event.clientX, event.clientY, {
+      width: frame?.naturalWidth || frameDimensions.width,
+      height: frame?.naturalHeight || frameDimensions.height
+    })
     if (position) remote.sendPointerMove(position.x, position.y)
+  }
+
+  const updateFrameDimensions = (width: number, height: number): void => {
+    if (!width || !height) return
+    setFrameDimensions((current) =>
+      current.width === width && current.height === height ? current : { width, height }
+    )
   }
 
   const onPointerDown = (event: React.PointerEvent<HTMLVideoElement>): void => {
@@ -387,6 +416,36 @@ export function SessionPage({
               : 'pending'
     },
     {
+      label: 'Control remoto y puntero',
+      detail: !remote.canControl
+        ? 'El permiso de esta sesión no habilita control remoto.'
+        : remote.inputStatus === 'ready'
+          ? remote.pointerDiagnostics.appliedX !== null &&
+            remote.pointerDiagnostics.appliedY !== null
+            ? `Control activo; el agente confirmó el puntero ${remote.pointerDiagnostics.appliedX.toFixed(3)}, ${remote.pointerDiagnostics.appliedY.toFixed(3)} por ${remote.pointerDiagnostics.inputMethod ?? 'la API del sistema'}.`
+            : 'Control activo; esperando que el agente confirme una posición del cursor.'
+          : remote.inputStatus === 'requesting'
+            ? 'Solicitando control al agente remoto.'
+            : remote.inputStatus === 'denied'
+              ? 'El agente remoto rechazó la autorización de control.'
+              : 'El control remoto está desactivado.',
+      status: !remote.canControl
+        ? 'pending'
+        : remote.inputStatus === 'ready'
+          ? remote.pointerDiagnostics.status === 'error' ||
+            remote.pointerDiagnostics.status === 'denied'
+            ? 'error'
+            : remote.pointerDiagnostics.status === 'applied' ||
+                remote.pointerDiagnostics.status === 'position'
+              ? 'done'
+              : 'active'
+          : remote.inputStatus === 'denied'
+            ? 'error'
+            : remote.inputStatus === 'requesting'
+              ? 'active'
+              : 'pending'
+    },
+    {
       label: 'Captura remota',
       detail:
         remote.captureStatusMessage ??
@@ -442,6 +501,37 @@ export function SessionPage({
     }
   ]
 
+  const pointerPosition =
+    session.device.operatingSystem === 'Windows' &&
+    remote.inputStatus === 'ready' &&
+    remote.captureDiagnostics?.cursorVisible !== true &&
+    remote.pointerDiagnostics.appliedX !== null &&
+    remote.pointerDiagnostics.appliedY !== null &&
+    frameDimensions.width > 0 &&
+    frameDimensions.height > 0 &&
+    stageDimensions.width > 0 &&
+    stageDimensions.height > 0
+      ? (() => {
+          const scaleFactor =
+            scale === 'original'
+              ? 1
+              : Math.min(
+                  stageDimensions.width / frameDimensions.width,
+                  stageDimensions.height / frameDimensions.height
+                )
+          const renderedWidth = frameDimensions.width * scaleFactor
+          const renderedHeight = frameDimensions.height * scaleFactor
+          return {
+            left:
+              (stageDimensions.width - renderedWidth) / 2 +
+              remote.pointerDiagnostics.appliedX! * renderedWidth,
+            top:
+              (stageDimensions.height - renderedHeight) / 2 +
+              remote.pointerDiagnostics.appliedY! * renderedHeight
+          }
+        })()
+      : null
+
   const copyConnectionProgress = async (): Promise<void> => {
     const copiedAt = new Date().toISOString()
     const report = [
@@ -464,7 +554,10 @@ export function SessionPage({
       `Codec: ${remote.metrics.codec}; FPS recibidos/decodificados/renderizados: ${remote.metrics.receivedFps.toFixed(1)}/${remote.metrics.decodedFps.toFixed(1)}/${remote.metrics.renderedFps.toFixed(1)}; bitrate: ${remote.metrics.bitrateKbps.toFixed(0)} kbps; RTT: ${remote.metrics.rttMs === null ? '—' : `${remote.metrics.rttMs.toFixed(1)} ms`}; ruta ICE: ${remote.metrics.candidateType}`,
       '',
       '## Diagnóstico de captura',
-      `Estado: ${remote.captureStatus}; PipeWire: ${remote.captureDiagnostics?.streamState ?? 'No informado'}; FPS: ${remote.captureDiagnostics?.framesPerSecond.toFixed(1) ?? 'No informado'}; último error: ${remote.captureDiagnostics?.lastError ?? 'No informado'}`
+      `Estado: ${remote.captureStatus}; PipeWire: ${remote.captureDiagnostics?.streamState ?? 'No informado'}; FPS: ${remote.captureDiagnostics?.framesPerSecond.toFixed(1) ?? 'No informado'}; cursor integrado: ${captureBooleanLabel(remote.captureDiagnostics?.cursorVisible)}; error del cursor: ${remote.captureDiagnostics?.cursorError ?? 'No informado'}; último error: ${remote.captureDiagnostics?.lastError ?? 'No informado'}`,
+      '',
+      '## Diagnóstico de control remoto',
+      `Permiso visor: ${remote.canControl ? 'habilitado' : 'solo visualización'}; estado: ${remote.inputStatus}; canal de puntero: ${remote.pointerDiagnostics.channelState}; última posición solicitada: ${remote.pointerDiagnostics.requestedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.requestedY?.toFixed(3) ?? '—'}; posición confirmada por Windows: ${remote.pointerDiagnostics.appliedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.appliedY?.toFixed(3) ?? '—'}; pantalla: ${remote.pointerDiagnostics.screenWidth ?? '—'} × ${remote.pointerDiagnostics.screenHeight ?? '—'}; método: ${remote.pointerDiagnostics.inputMethod ?? 'No informado'}; confirmación: ${remote.pointerDiagnostics.confirmationMs === null ? '—' : `${remote.pointerDiagnostics.confirmationMs.toFixed(1)} ms`}; aplicación: ${remote.pointerDiagnostics.applyMs === null ? '—' : `${remote.pointerDiagnostics.applyMs.toFixed(1)} ms`}; último error: ${remote.pointerDiagnostics.error ?? 'No informado'}`
     ].join('\n')
     try {
       if (!navigator.clipboard?.writeText) {
@@ -555,13 +648,39 @@ export function SessionPage({
             onContextMenu={(event) => {
               if (remote.inputStatus === 'ready') event.preventDefault()
             }}
+            onLoadedMetadata={(event) =>
+              updateFrameDimensions(event.currentTarget.videoWidth, event.currentTarget.videoHeight)
+            }
           />
           {remote.frameUrl && (
             <img
+              ref={frameImageRef}
               className="remote-video remote-frame"
               src={remote.frameUrl}
               alt="Pantalla remota"
+              onLoad={(event) =>
+                updateFrameDimensions(
+                  event.currentTarget.naturalWidth,
+                  event.currentTarget.naturalHeight
+                )
+              }
             />
+          )}
+          {pointerPosition && (
+            <svg
+              className="remote-cursor-overlay"
+              style={{ left: pointerPosition.left, top: pointerPosition.top }}
+              viewBox="0 0 18 26"
+              aria-hidden="true"
+            >
+              <path
+                d="M1 1v19l5-5 4 9 3-1.5-4-8H17L1 1Z"
+                fill="white"
+                stroke="black"
+                strokeLinejoin="round"
+                strokeWidth="1.5"
+              />
+            </svg>
           )}
           {(remote.isVideoReconfiguring || (!remote.stream && !remote.frameUrl)) && (
             <div
@@ -947,6 +1066,50 @@ export function SessionPage({
                 <div>
                   <dt>Proveedor de captura</dt>
                   <dd>{captureProvider ?? 'No informado'}</dd>
+                </div>
+                <div>
+                  <dt>Control remoto</dt>
+                  <dd>
+                    {remote.canControl
+                      ? remote.inputStatus === 'ready'
+                        ? 'Habilitado'
+                        : remote.inputStatus === 'denied'
+                          ? 'Rechazado por el agente'
+                          : 'Disponible, no activado'
+                      : 'No autorizado para el visor'}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Canal del puntero</dt>
+                  <dd>{remote.pointerDiagnostics.channelState}</dd>
+                </div>
+                <div>
+                  <dt>Última posición del puntero</dt>
+                  <dd>
+                    {remote.pointerDiagnostics.appliedX === null ||
+                    remote.pointerDiagnostics.appliedY === null
+                      ? 'Sin confirmación del agente'
+                      : `${remote.pointerDiagnostics.appliedX.toFixed(3)}, ${remote.pointerDiagnostics.appliedY.toFixed(3)} (${remote.pointerDiagnostics.screenWidth ?? '—'} × ${remote.pointerDiagnostics.screenHeight ?? '—'})`}
+                  </dd>
+                </div>
+                <div>
+                  <dt>API de entrada / estado</dt>
+                  <dd>
+                    {remote.pointerDiagnostics.inputMethod ?? 'No informado'} ·{' '}
+                    {remote.pointerDiagnostics.status}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Último error de puntero</dt>
+                  <dd>{remote.pointerDiagnostics.error ?? 'Ninguno informado'}</dd>
+                </div>
+                <div>
+                  <dt>Cursor integrado en la captura</dt>
+                  <dd>{captureBooleanLabel(remote.captureDiagnostics?.cursorVisible)}</dd>
+                </div>
+                <div>
+                  <dt>Error al dibujar el cursor</dt>
+                  <dd>{remote.captureDiagnostics?.cursorError ?? 'Ninguno informado'}</dd>
                 </div>
                 <div>
                   <dt>PipeWire</dt>
