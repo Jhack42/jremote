@@ -3,7 +3,7 @@ import { sileo } from 'sileo'
 
 import { isUsingInsecureRemoteHttp } from '../services/backendApi'
 
-export function useInsecureHttpWarning(): void {
+export function useInsecureHttpWarning(backendUrl: string): void {
   const shown = useRef(false)
 
   useEffect(() => {
@@ -11,8 +11,8 @@ export function useInsecureHttpWarning(): void {
     shown.current = true
     sileo.warning({
       title: 'HTTP remoto no cifra las comunicaciones',
-      description: 'Úsalo solo en una red de desarrollo confiable.',
+      description: 'Úsalo solo en una red confiable; se recomienda HTTPS.',
       duration: 5500
     })
-  }, [])
+  }, [backendUrl])
 }

@@ -99,10 +99,9 @@ pub async fn enroll(server_url: &str, token: Zeroizing<String>) -> Result<()> {
 pub async fn enroll_desktop(
     server_url: &str,
     token: Zeroizing<String>,
-    allow_insecure_remote_http_dev: bool,
+    allow_insecure_remote_http: bool,
 ) -> Result<()> {
-    let config =
-        AgentConfig::new_with_server_url_policy(server_url, allow_insecure_remote_http_dev)?;
+    let config = AgentConfig::new_with_server_url_policy(server_url, allow_insecure_remote_http)?;
     enroll_with_config(config, token, false).await
 }
 
@@ -135,13 +134,12 @@ pub async fn run_with_ready(on_ready: impl FnOnce() + Send) -> Result<()> {
 
 pub(crate) async fn run_desktop_backend(
     server_url: &str,
-    allow_insecure_remote_http_dev: bool,
+    allow_insecure_remote_http: bool,
     backend_state_sender: mpsc::UnboundedSender<DesktopBackendState>,
     remote_access: watch::Receiver<bool>,
     on_ready: impl FnOnce() + Send,
 ) -> Result<()> {
-    let config =
-        AgentConfig::load_with_server_url_policy(server_url, allow_insecure_remote_http_dev)?;
+    let config = AgentConfig::load_with_server_url_policy(server_url, allow_insecure_remote_http)?;
     run_with_config(config, on_ready, Some(backend_state_sender), remote_access).await
 }
 

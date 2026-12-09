@@ -24,23 +24,27 @@ pub async fn run() -> crate::error::Result<()> {
     let initialized = Arc::new(AtomicBool::new(false));
     let (remote_access_sender, remote_access_receiver) = watch::channel(false);
     let development_mode = std::env::var("JREMOTE_DEVELOPMENT_MODE").as_deref() == Ok("true");
+    let allow_insecure_remote_http =
+        development_mode || std::env::var("JREMOTE_ALLOW_INSECURE_HTTP").as_deref() == Ok("true");
     let backend_url = match std::env::var("JREMOTE_BACKEND_URL") {
-        Ok(value) => match crate::config::validate_server_url_with_policy(&value, development_mode)
-        {
-            Ok(url) => Some(url),
-            Err(error) => {
-                emit(
-                    &sender,
-                    json!({
-                        "type": "event",
-                        "event": "diagnostic",
-                        "message": format!("URL del backend no válida: {error}"),
-                        "timestamp": timestamp()
-                    }),
-                );
-                None
+        Ok(value) => {
+            match crate::config::validate_server_url_with_policy(&value, allow_insecure_remote_http)
+            {
+                Ok(url) => Some(url),
+                Err(error) => {
+                    emit(
+                        &sender,
+                        json!({
+                            "type": "event",
+                            "event": "diagnostic",
+                            "message": format!("URL del backend no válida: {error}"),
+                            "timestamp": timestamp()
+                        }),
+                    );
+                    None
+                }
             }
-        },
+        }
         Err(_) => {
             emit(
                 &sender,
@@ -64,10 +68,9 @@ pub async fn run() -> crate::error::Result<()> {
             },
         );
     }
-    if development_mode
-        && backend_url
-            .as_deref()
-            .is_some_and(|url| url.starts_with("http://") && !crate::config::is_loopback_url(url))
+    if backend_url
+        .as_deref()
+        .is_some_and(|url| url.starts_with("http://") && !crate::config::is_loopback_url(url))
     {
         emit(
             &sender,
@@ -123,7 +126,7 @@ pub async fn run() -> crate::error::Result<()> {
         start_backend_task(
             sender.clone(),
             url.clone(),
-            development_mode,
+            allow_insecure_remote_http,
             remote_access_receiver.clone(),
         )
     });
@@ -163,7 +166,7 @@ pub async fn run() -> crate::error::Result<()> {
                                     let response = handle_enrollment_request(
                                         &line,
                                         url,
-                                        development_mode,
+                                        allow_insecure_remote_http,
                                     )
                                     .await;
                                     let enrolled = response["ok"] == true;
@@ -196,7 +199,7 @@ pub async fn run() -> crate::error::Result<()> {
                                 backend_task = Some(start_backend_task(
                                     sender.clone(),
                                     url.clone(),
-                                    development_mode,
+                                    allow_insecure_remote_http,
                                     remote_access_receiver.clone(),
                                 ));
                             }
@@ -231,7 +234,7 @@ pub async fn run() -> crate::error::Result<()> {
 fn start_backend_task(
     sender: mpsc::UnboundedSender<Value>,
     backend_url: String,
-    development_mode: bool,
+    allow_insecure_remote_http: bool,
     remote_access: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -245,7 +248,7 @@ fn start_backend_task(
         });
         let result = crate::run_desktop_backend(
             &backend_url,
-            development_mode,
+            allow_insecure_remote_http,
             state_sender,
             remote_access,
             || {},
@@ -364,7 +367,7 @@ fn request_id(line: &str) -> Option<String> {
 async fn handle_enrollment_request(
     line: &str,
     server_url: &str,
-    allow_insecure_remote_http_dev: bool,
+    allow_insecure_remote_http: bool,
 ) -> Value {
     let mut request = match serde_json::from_str::<Value>(line) {
         Ok(request) => request,
@@ -388,7 +391,7 @@ async fn handle_enrollment_request(
         _ => return enrollment_error(Some(id), "La credencial inicial no es válida."),
     };
 
-    match crate::enroll_desktop(server_url, token, allow_insecure_remote_http_dev).await {
+    match crate::enroll_desktop(server_url, token, allow_insecure_remote_http).await {
         Ok(()) => json!({
             "type": "response",
             "id": id,

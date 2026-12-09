@@ -1,4 +1,5 @@
 import type { DevicePermission, User } from '../types'
+import { normalizeBackendUrl } from '../../../shared/backendUrl'
 
 export class ApiError extends Error {
   constructor(
@@ -54,42 +55,53 @@ export interface BackendSession {
 
 const requestTimeoutMs = 15_000
 let accessToken: string | null = null
+let configuredBackendUrl = ''
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function getApiBaseUrl(): string {
-  const configuredUrl = import.meta.env.VITE_API_URL?.trim()
-  if (!configuredUrl) {
+export function configureBackendApiUrl(value: string): void {
+  if (value.trim().length === 0) {
+    configuredBackendUrl = ''
+    return
+  }
+  try {
+    configuredBackendUrl = normalizeBackendUrl(value)
+  } catch (error) {
     throw new ApiError(
-      'Configura VITE_API_URL en desktop/.env para conectar con JRemote.',
+      error instanceof Error ? error.message : 'La URL del backend no es válida.',
+      'INVALID_API_URL'
+    )
+  }
+}
+
+export async function initializeBackendApi(): Promise<{ url: string; error: string | null }> {
+  if (!window.jremote) {
+    throw new ApiError('La configuración de Electron no está disponible.', 'STORAGE_ERROR')
+  }
+  const config = await window.jremote.loadBackendUrl()
+  configureBackendApiUrl(config.url)
+  return config
+}
+
+function getApiBaseUrl(): string {
+  if (!configuredBackendUrl) {
+    throw new ApiError(
+      'Configura la URL del backend en Ajustes > Conexión para conectar con JRemote.',
       'API_NOT_CONFIGURED'
     )
   }
-
-  let url: URL
-  try {
-    url = new URL(configuredUrl)
-  } catch {
-    throw new ApiError('VITE_API_URL no contiene una URL válida.', 'INVALID_API_URL')
-  }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new ApiError('El backend debe usar HTTP o HTTPS.', 'INVALID_API_URL')
-  }
-  return url.toString().replace(/\/+$/, '')
+  return configuredBackendUrl
 }
 
 export function isUsingInsecureRemoteHttp(): boolean {
+  if (!configuredBackendUrl) return false
   const url = new URL(getApiBaseUrl())
   const hostname = url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
   const isLoopback =
     hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
-  return (
-    import.meta.env.DEV &&
-    url.protocol === 'http:' &&
-    !isLoopback
-  )
+  return url.protocol === 'http:' && !isLoopback
 }
 
 export function getConfiguredBackendOrigin(): string {
@@ -162,7 +174,7 @@ async function apiRequest(path: string, init: RequestInit = {}): Promise<unknown
     }
     const detail = error instanceof Error ? error.message : 'error de red desconocido'
     throw new ApiError(
-      `No se pudo contactar con ${new URL(baseUrl).host} desde ${window.location.origin}: ${detail}. Revisa VITE_API_URL, CORS y la conexión.`,
+      `No se pudo contactar con ${new URL(baseUrl).host} desde ${window.location.origin}: ${detail}. Revisa la URL del backend, CORS y la conexión.`,
       'NETWORK_ERROR'
     )
   } finally {

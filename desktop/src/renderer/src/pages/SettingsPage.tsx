@@ -26,6 +26,9 @@ interface SettingsPageProps {
   onConfirmDisconnectChange: (enabled: boolean) => void
   onNotify: (message: string, type?: 'success' | 'error' | 'info') => void
   backendAvailable: boolean
+  backendUrl: string
+  backendConfigError: string | null
+  onSaveBackendUrl: (url: string) => Promise<void>
   updateState: UpdateState | null
   onCheckUpdates: () => Promise<UpdateState>
   onDownloadUpdate: () => Promise<void>
@@ -40,16 +43,36 @@ export function SettingsPage({
   onConfirmDisconnectChange,
   onNotify,
   backendAvailable,
+  backendUrl,
+  backendConfigError,
+  onSaveBackendUrl,
   updateState,
   onCheckUpdates,
   onDownloadUpdate,
   onShowUpdateNotification
 }: SettingsPageProps): React.JSX.Element {
-  const [tab, setTab] = useState<SettingsTab>('general')
+  const [tab, setTab] = useState<SettingsTab>(backendUrl ? 'general' : 'connection')
   const [autoStart, setAutoStart] = useState(false)
   const [minimizeToTray, setMinimizeToTray] = useState(true)
   const [confirmIncoming, setConfirmIncoming] = useState(true)
   const [deferredInstallVersion, setDeferredInstallVersion] = useState<string | null>(null)
+  const [backendUrlInput, setBackendUrlInput] = useState(backendUrl)
+  const [backendUrlBusy, setBackendUrlBusy] = useState(false)
+
+  const saveBackendUrl = async (): Promise<void> => {
+    setBackendUrlBusy(true)
+    try {
+      await onSaveBackendUrl(backendUrlInput)
+      onNotify('URL del backend guardada.', 'success')
+    } catch (error) {
+      onNotify(
+        error instanceof Error ? error.message : 'No se pudo guardar la URL del backend.',
+        'error'
+      )
+    } finally {
+      setBackendUrlBusy(false)
+    }
+  }
 
   const checkUpdates = async (): Promise<void> => {
     setDeferredInstallVersion(null)
@@ -204,21 +227,44 @@ export function SettingsPage({
                 <p>
                   {backendAvailable
                     ? 'Desktop usa la autenticación, las sesiones y la señalización de JRemote Web.'
-                    : 'Configura VITE_API_URL en el archivo .env y verifica la disponibilidad del backend.'}
+                    : backendUrl
+                      ? 'Verifica que el backend esté disponible y que la URL sea correcta.'
+                      : 'Configura la URL del backend para conectar Desktop con JRemote Web.'}
                 </p>
               </div>
               <span className={`status-pill ${backendAvailable ? 'success' : 'pending'}`}>
                 {backendAvailable ? 'Conectado' : 'Sin conexión'}
               </span>
             </div>
-            <SettingRow
-              title="Servidor backend"
-              detail="URL del servicio de señalización y autenticación"
-            >
-              <span className="settings-value">
-                {backendAvailable ? 'Configurado en .env' : 'No disponible'}
-              </span>
-            </SettingRow>
+            <div className="backend-url-setting">
+              <label htmlFor="backend-url">Servidor backend</label>
+              <span>URL base del servicio de autenticación y señalización.</span>
+              <form
+                className="backend-url-form"
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  void saveBackendUrl()
+                }}
+              >
+                <input
+                  id="backend-url"
+                  className="settings-select"
+                  type="url"
+                  value={backendUrlInput}
+                  onChange={(event) => setBackendUrlInput(event.target.value)}
+                  placeholder="https://jremote.example.com"
+                  autoComplete="url"
+                  required
+                />
+                <button className="button button-small button-primary" disabled={backendUrlBusy}>
+                  {backendUrlBusy ? 'Guardando…' : 'Guardar'}
+                </button>
+              </form>
+              {backendConfigError && <p className="backend-url-error">{backendConfigError}</p>}
+              <p className="backend-url-security">
+                HTTP está permitido, pero no cifra el tráfico. Usa HTTPS en redes no confiables.
+              </p>
+            </div>
             <SettingRow title="STUN / TURN" detail="Servidores para atravesar NAT">
               <button
                 className="button button-small button-secondary"

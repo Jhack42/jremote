@@ -31,6 +31,7 @@ import {
   ApiError,
   devicesService,
   getConfiguredBackendOrigin,
+  initializeBackendApi,
   type DeviceRegistration,
   type DeviceRegistrationRequest
 } from './services/backendApi'
@@ -43,7 +44,14 @@ type Theme = 'dark' | 'light' | 'system'
 
 function desktopBackendStatusFromError(error: unknown): DesktopBackendStatus {
   if (!(error instanceof ApiError)) return 'SERVER_ERROR'
-  if (error.code === 'NETWORK_ERROR' || error.code === 'REQUEST_TIMEOUT') return 'OFFLINE'
+  if (
+    error.code === 'NETWORK_ERROR' ||
+    error.code === 'REQUEST_TIMEOUT' ||
+    error.code === 'API_NOT_CONFIGURED' ||
+    error.code === 'INVALID_API_URL'
+  ) {
+    return 'OFFLINE'
+  }
   if (error.status === 401) return 'AUTHENTICATION_REQUIRED'
   if (error.status !== undefined && error.status >= 500) return 'SERVER_ERROR'
   return 'ONLINE'
@@ -106,6 +114,8 @@ function App(): React.JSX.Element {
   const [backendStatus, setBackendStatus] = useState<DesktopBackendStatus>('CONNECTING')
   const backendAvailable = backendStatus === 'ONLINE' || backendStatus === 'AUTHENTICATION_REQUIRED'
   const [backendError, setBackendError] = useState<string | null>(null)
+  const [backendUrl, setBackendUrl] = useState('')
+  const [backendConfigError, setBackendConfigError] = useState<string | null>(null)
   const [confirmDisconnect, setConfirmDisconnect] = useState(true)
   const [recent, setRecent] = useState<Connection[]>([])
   const [updateState, setUpdateState] = useState<UpdateState | null>(null)
@@ -163,7 +173,7 @@ function App(): React.JSX.Element {
     []
   )
   const toaster = <Toaster position="top-center" theme={theme} />
-  useInsecureHttpWarning()
+  useInsecureHttpWarning(backendUrl)
 
   const updateAccount = useCallback((user: User | null): void => {
     accountRef.current = user
@@ -173,6 +183,28 @@ function App(): React.JSX.Element {
     if (!window.jremote) throw new Error('El agente de escritorio no está disponible.')
     setAgentState(await window.jremote.setAgentRemoteAccess(allowed))
   }, [])
+  const saveBackendUrl = useCallback(
+    async (url: string): Promise<void> => {
+      if (!window.jremote) throw new Error('La aplicación de escritorio no está disponible.')
+      const savedUrl = await window.jremote.saveBackendUrl(url)
+      if (savedUrl === backendUrl) {
+        setBackendConfigError(null)
+        return
+      }
+      try {
+        await authService.clearStoredSession()
+      } catch (error) {
+        notify(
+          error instanceof Error
+            ? `Backend actualizado, pero no se pudo borrar la sesión anterior: ${error.message}`
+            : 'Backend actualizado, pero no se pudo borrar la sesión anterior.',
+          'error'
+        )
+      }
+      window.setTimeout(() => window.location.reload(), 750)
+    },
+    [backendUrl, notify]
+  )
   const reportRemoteError = useCallback(
     (message: string): void => notify(message, 'error'),
     [notify]
@@ -325,9 +357,24 @@ function App(): React.JSX.Element {
         window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`)
       }
       authInitializationRef.current = (async (): Promise<void> => {
+        let backendConfig: Awaited<ReturnType<typeof initializeBackendApi>>
         try {
-          const cachedUser = await authService.restoreStoredSession()
-          if (cachedUser) updateAccount(cachedUser)
+          backendConfig = await initializeBackendApi()
+        } catch (error) {
+          setBackendConfigError(
+            error instanceof Error ? error.message : 'No se pudo cargar el backend guardado.'
+          )
+          throw error
+        }
+        setBackendUrl(backendConfig.url)
+        setBackendConfigError(backendConfig.error)
+        if (backendConfig.error) setAuthError(backendConfig.error)
+
+        try {
+          if (backendConfig.url) {
+            const cachedUser = await authService.restoreStoredSession()
+            if (cachedUser) updateAccount(cachedUser)
+          }
         } catch (error) {
           setAuthError(
             error instanceof Error
@@ -377,6 +424,9 @@ function App(): React.JSX.Element {
         if (active) {
           setAuthError(
             error instanceof Error ? error.message : 'No se pudo inicializar la sesión de JRemote.'
+          )
+          setBackendConfigError(
+            error instanceof Error ? error.message : 'No se pudo cargar el backend guardado.'
           )
           setAuthReady(true)
         }
@@ -489,7 +539,7 @@ function App(): React.JSX.Element {
       active = false
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [authReady, notify, updateAccount])
+  }, [authReady, backendUrl, notify, updateAccount])
 
   useEffect(() => {
     if (!account || !backendAvailable) return
@@ -1245,6 +1295,7 @@ function App(): React.JSX.Element {
       case 'settings':
         return (
           <SettingsPage
+            key={backendUrl}
             theme={theme}
             onThemeChange={setTheme}
             localDevice={localDevice}
@@ -1252,6 +1303,9 @@ function App(): React.JSX.Element {
             onConfirmDisconnectChange={setConfirmDisconnect}
             onNotify={notify}
             backendAvailable={backendAvailable}
+            backendUrl={backendUrl}
+            backendConfigError={backendConfigError}
+            onSaveBackendUrl={saveBackendUrl}
             updateState={updateState}
             onCheckUpdates={checkForUpdates}
             onDownloadUpdate={downloadUpdate}

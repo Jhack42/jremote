@@ -8,6 +8,10 @@ import type {
 } from '../renderer/src/types'
 
 const jremote = {
+  loadBackendUrl: (): Promise<{ url: string; error: string | null }> =>
+    ipcRenderer.invoke('jremote:backend-url-load'),
+  saveBackendUrl: (url: string): Promise<string> =>
+    ipcRenderer.invoke('jremote:backend-url-save', url),
   loadAuthSession: () => ipcRenderer.invoke('jremote:auth-session-load'),
   saveAuthSession: (session: { accessToken: string | null; apiOrigin: string; user: User }) =>
     ipcRenderer.invoke('jremote:auth-session-save', session),

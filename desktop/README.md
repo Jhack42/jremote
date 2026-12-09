@@ -54,10 +54,10 @@ git push origin v1.0.0
 
 El primer comando debe mostrar `1.0.0`. La etiqueta inicia el workflow; no ejecutes esos comandos hasta que quieras publicar. La Release se crea una sola vez, después de que Windows y Linux hayan generado y validado sus manifiestos y artefactos.
 
-Configura la variable de repositorio `VITE_API_URL` con el origen HTTPS del
-backend Quarkus. El workflow la inyecta durante las compilaciones de Windows y
-Linux; Electron pasa ese mismo valor al proceso Rust, sin mantener una URL
-separada en la configuración del agente.
+No se requiere configurar `VITE_API_URL` en GitHub Actions para compilar una
+release. Cada usuario elige la URL del backend en **Configuración > Conexión**;
+Desktop la guarda localmente y la entrega al agente Rust. `VITE_API_URL` puede
+usarse opcionalmente como valor inicial en compilaciones locales.
 
 En Windows, el instalador NSIS y `electron-updater` admiten buscar, descargar y aplicar actualizaciones desde una GitHub Release. En Linux, las actualizaciones integradas solo están habilitadas al ejecutar el formato AppImage. El paquete DEB no se actualiza mediante `electron-updater`: descarga la versión nueva e instálala manualmente con el gestor de paquetes. No se configura un repositorio APT.
 
@@ -71,13 +71,14 @@ La aplicación todavía no firma el instalador de Windows. Sin una Release publi
 
 ## Conexión remota
 
-Desktop funciona como cliente independiente de `jremote/web`: usa su propia configuración `VITE_API_URL`, cliente HTTP, autenticación, servicios de dispositivos/sesiones y transporte WebRTC. Ambos clientes consumen las mismas APIs, sesiones, señalización y base de datos del backend; Desktop no importa código de `web`.
+Desktop funciona como cliente independiente de `jremote/web`: usa su propia configuración de backend, cliente HTTP, autenticación, servicios de dispositivos/sesiones y transporte WebRTC. Ambos clientes consumen las mismas APIs, sesiones, señalización y base de datos del backend; Desktop no importa código de `web`.
 
-1. Copia `.env.example` a `.env` y configura `VITE_API_URL` con el origen del backend Quarkus. En desarrollo se permite HTTP con IP LAN o dominio y Desktop muestra una advertencia porque las comunicaciones no están cifradas. En producción se requiere HTTPS y se rechaza HTTP.
-2. Asegúrate de que `AUTH_CORS_ORIGINS` en el backend incluya `jremote://app`; en desarrollo debe permitir también `http://localhost:5173`.
-3. Ejecuta `pnpm dev` e inicia sesión. Desktop solicita primero el permiso temporal para recibir conexiones durante esa sesión. Si el agente todavía no está vinculado, aceptar ese permiso inicia el flujo de registro; también puedes posponerlo y volver a abrirlo desde la llave o vincular el agente después desde **Dispositivos > Añadir dispositivo**.
-4. Antes de registrar el equipo, Desktop explica el alcance de la vinculación y requiere confirmación explícita. Al confirmar, envía la credencial emitida por el backend al agente Rust mediante el canal IPC protegido; el agente la valida con un heartbeat y la guarda en el almacén seguro del sistema. La credencial no se muestra ni se guarda en el renderer. La vinculación no habilita control para cualquiera: siguen aplicando la cuenta y los permisos del dispositivo. El control de teclado y ratón solo está implementado para el agente Linux; las transferencias de archivos y el portapapeles aún no están disponibles.
-5. Al volver a iniciar Desktop, el agente usa la URL de `VITE_API_URL` y la credencial del almacén seguro para conectarse automáticamente. No se crea otro dispositivo en cada arranque.
+1. En **Configuración > Conexión**, introduce el origen del backend Quarkus y guárdalo. La URL debe ser HTTP o HTTPS, sin rutas ni parámetros; se conserva en el directorio de datos de Electron. En compilaciones locales, `VITE_API_URL` en `.env` puede proporcionar un valor inicial si no hay una URL guardada.
+2. HTTP está permitido si el usuario lo configura explícitamente, pero no cifra el tráfico; Desktop muestra una advertencia para destinos remotos. Usa HTTPS en redes no confiables.
+3. Asegúrate de que `AUTH_CORS_ORIGINS` en el backend incluya `jremote://app`; en desarrollo debe permitir también `http://localhost:5173`.
+4. Ejecuta `pnpm dev` e inicia sesión. Desktop solicita primero el permiso temporal para recibir conexiones durante esa sesión. Si el agente todavía no está vinculado, aceptar ese permiso inicia el flujo de registro; también puedes posponerlo y volver a abrirlo desde la llave o vincular el agente después desde **Dispositivos > Añadir dispositivo**.
+5. Antes de registrar el equipo, Desktop explica el alcance de la vinculación y requiere confirmación explícita. Al confirmar, envía la credencial emitida por el backend al agente Rust mediante el canal IPC protegido; el agente la valida con un heartbeat y la guarda en el almacén seguro del sistema. La credencial no se muestra ni se guarda en el renderer. La vinculación no habilita control para cualquiera: siguen aplicando la cuenta y los permisos del dispositivo. El control de teclado y ratón solo está implementado para el agente Linux; las transferencias de archivos y el portapapeles aún no están disponibles.
+6. Al volver a iniciar Desktop, el agente usa la URL guardada y la credencial del almacén seguro para conectarse automáticamente. No se crea otro dispositivo en cada arranque.
 
 La vinculación guarda una credencial permanente para autenticar al agente; el permiso de acceso remoto es independiente y temporal. Al iniciar sesión en Desktop, se solicita autorización para que este equipo pueda recibir conexiones mientras la sesión siga activa. Al cerrar sesión o salir de Desktop, el agente revoca ese permiso y cierra las sesiones entrantes. El backend registra el dispositivo como desconectado al recibir el heartbeat de revocación, o al vencer el plazo de inactividad si Desktop se cierra antes de enviarlo. Al volver a iniciar sesión se vuelve a pedir autorización; la credencial guardada no se elimina.
 
@@ -85,7 +86,7 @@ Después de cada heartbeat aceptado por el backend, Desktop actualiza el estado 
 
 La autenticación de Desktop usa sus propios endpoints `/api/desktop/auth`. Electron cifra el token y el perfil de la cuenta con `safeStorage` dentro de su directorio de datos; no se guarda el token en `localStorage`. Al abrir la app se muestra la cuenta guardada mientras se valida con el backend. Si no responde, Desktop conserva esa sesión local y vuelve a comprobar cada 10 segundos; al reconectar, valida la sesión y actualiza los dispositivos. Cerrar sesión elimina también el token local y las cookies de autenticación de Electron.
 
-El inicio de sesión es opcional: la aplicación abre en modo local y el acceso a la cuenta está en la barra superior. Al iniciar Desktop, Electron entrega `VITE_API_URL` al agente como variable de entorno del proceso. Si aún no hay una credencial vinculada, el agente mantiene activo el descubrimiento LAN y espera a que el usuario registre el dispositivo; el agente no puede crear credenciales por sí solo ni sustituir la autenticación del backend.
+El inicio de sesión es opcional: la aplicación abre en modo local y el acceso a la cuenta está en la barra superior. Al iniciar Desktop, Electron entrega la URL guardada al agente como variable de entorno del proceso. Si aún no hay una credencial vinculada, el agente mantiene activo el descubrimiento LAN y espera a que el usuario registre el dispositivo; el agente no puede crear credenciales por sí solo ni sustituir la autenticación del backend.
 
 El descubrimiento LAN actual anuncia una identidad Ed25519 firmada por multicast IPv4 (`239.255.42.99:48763`, TTL 1). La clave se conserva en el directorio de configuración del agente con permisos de usuario; los anuncios no incluyen credenciales. En **Dispositivos > Red local** se muestran los equipos detectados y su fingerprint. La conexión directa, la aprobación entrante y el control LAN aún no están implementados: el botón se mantiene deshabilitado. Para descubrir equipos, permite tráfico UDP multicast entrante/saliente en el puerto `48763` y usa una red que no filtre multicast.
 
@@ -93,9 +94,9 @@ El backend debe tener creada la tabla `public.auth_sessions`; si falta, aplica m
 
 Para habilitar Google OAuth, registra `AUTH_GOOGLE_DESKTOP_REDIRECT_URI` en la consola de Google con la URI pública del backend terminada en `/api/desktop/auth/google/callback`. Electron maneja el retorno `jremote://app/index.html` y canjea el código OAuth de un solo uso.
 
-El ejemplo HTTP de `.env.example` está pensado para desarrollo local con `pnpm dev`. Las versiones empaquetadas deben conectarse por HTTPS para que funcione la cookie de autenticación segura.
+El ejemplo HTTP de `.env.example` está pensado para desarrollo local con `pnpm dev`. En versiones empaquetadas, HTTP remoto se admite si el usuario lo configura, pero no protege la conexión y puede impedir el uso de cookies seguras; se recomienda HTTPS.
 
-Para compilar una release, configura la variable de repositorio `VITE_API_URL` en GitHub Actions con el origen HTTPS del backend. La compilación falla explícitamente si falta o apunta a un backend remoto por HTTP.
+Para compilar una release no se necesita configurar la variable `VITE_API_URL` en GitHub Actions. El usuario configura el backend desde **Configuración > Conexión** en cada instalación.
 
 Electron carga el renderer empaquetado desde el origen seguro `jremote://app`. Ese origen debe estar permitido tanto en CORS como en la lista de orígenes de señalización del backend. Si se configura `AUTH_CORS_ORIGINS` manualmente, incluye también los orígenes que necesite Web y el origen de Desktop.
 

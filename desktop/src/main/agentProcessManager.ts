@@ -73,7 +73,7 @@ interface AgentProcessManagerOptions {
 export class AgentProcessManager {
   private readonly executablePath: string
   private readonly userDataPath: string
-  private readonly backendUrl: string
+  private backendUrl: string
   private readonly developmentMode: boolean
   private readonly onEvent: (event: AgentEvent) => void
   private child: ChildProcessWithoutNullStreams | null = null
@@ -108,6 +108,36 @@ export class AgentProcessManager {
 
   getExecutablePath(): string {
     return this.executablePath
+  }
+
+  async updateBackendUrl(backendUrl: string): Promise<void> {
+    if (backendUrl === this.backendUrl) return
+    const previousBackendUrl = this.backendUrl
+    const wasRunning = Boolean(this.child && this.child.exitCode === null && !this.child.killed)
+
+    if (wasRunning) {
+      const activeSessionCount = await this.stopForUpdate(false)
+      if (activeSessionCount > 0) throw new ActiveAgentSessionsError(activeSessionCount)
+    }
+    this.backendUrl = backendUrl
+    if (!wasRunning) return
+
+    try {
+      await this.start()
+    } catch (cause) {
+      this.backendUrl = previousBackendUrl
+      try {
+        await this.start()
+      } catch (rollbackCause) {
+        const detail =
+          rollbackCause instanceof Error ? rollbackCause.message : String(rollbackCause)
+        throw new Error(
+          `No se pudo iniciar el agente con el nuevo backend ni restaurar el anterior: ${detail}`,
+          { cause: rollbackCause }
+        )
+      }
+      throw cause
+    }
   }
 
   snapshot(): AgentProcessSnapshot {
@@ -150,7 +180,8 @@ export class AgentProcessManager {
       env: {
         ...process.env,
         JREMOTE_BACKEND_URL: this.backendUrl,
-        JREMOTE_DEVELOPMENT_MODE: this.developmentMode ? 'true' : 'false'
+        JREMOTE_DEVELOPMENT_MODE: this.developmentMode ? 'true' : 'false',
+        JREMOTE_ALLOW_INSECURE_HTTP: this.backendUrl.startsWith('http://') ? 'true' : 'false'
       }
     })
     this.child = child

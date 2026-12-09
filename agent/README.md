@@ -321,7 +321,7 @@ Las pruebas usan un servidor HTTP simulado y no crean dispositivos ni credencial
 
 ### Integración Desktop y descubrimiento LAN
 
-Al iniciarse con el subcomando interno `desktop`, Electron proporciona `JREMOTE_BACKEND_URL` a partir de `VITE_API_URL`; el agente no requiere copiar esa URL a `agent.toml`. Si existe una credencial en el almacén seguro, inicia heartbeats y señalización con esa URL. Al registrar un dispositivo en Desktop, Electron envía al agente la credencial emitida por el backend; el agente la valida con un heartbeat y la guarda en el almacén seguro antes de iniciar la conexión persistente.
+Al iniciarse con el subcomando interno `desktop`, Electron proporciona `JREMOTE_BACKEND_URL` usando la URL elegida en **Configuración > Conexión**; el agente no requiere copiar esa URL a `agent.toml`. Para HTTP remoto configurado explícitamente, Electron también establece `JREMOTE_ALLOW_INSECURE_HTTP`; el agente no habilita esa excepción en su modo normal. Si existe una credencial en el almacén seguro, inicia heartbeats y señalización con esa URL. Al registrar un dispositivo en Desktop, Electron envía al agente la credencial emitida por el backend; el agente la valida con un heartbeat y la guarda en el almacén seguro antes de iniciar la conexión persistente.
 
 El agente también crea o carga una identidad Ed25519 local en `lan-identity.pk8`, dentro del directorio de configuración del usuario. En sistemas Unix, el directorio queda con permisos `0700` y la clave con `0600`. El agente anuncia únicamente nombre del equipo, sistema operativo, fingerprint público, versión de protocolo y timestamp; cada anuncio se firma y los anuncios inválidos, alterados o vencidos se descartan.
 

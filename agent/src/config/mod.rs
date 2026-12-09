@@ -43,10 +43,9 @@ impl AgentConfig {
 
     pub fn new_with_server_url_policy(
         server_url: &str,
-        allow_insecure_remote_http_dev: bool,
+        allow_insecure_remote_http: bool,
     ) -> Result<Self> {
-        let server_url =
-            validate_server_url_with_policy(server_url, allow_insecure_remote_http_dev)?;
+        let server_url = validate_server_url_with_policy(server_url, allow_insecure_remote_http)?;
         Ok(Self {
             server_url,
             ..Self::default()
@@ -76,7 +75,7 @@ impl AgentConfig {
 
     pub fn load_with_server_url_policy(
         server_url: &str,
-        allow_insecure_remote_http_dev: bool,
+        allow_insecure_remote_http: bool,
     ) -> Result<Self> {
         let path = config_path()?;
         let contents = match fs::read_to_string(path) {
@@ -91,8 +90,8 @@ impl AgentConfig {
             None => Self::default(),
         };
         config.server_url =
-            validate_server_url_with_policy(server_url, allow_insecure_remote_http_dev)?;
-        config.validate_with_policy(allow_insecure_remote_http_dev)?;
+            validate_server_url_with_policy(server_url, allow_insecure_remote_http)?;
+        config.validate_with_policy(allow_insecure_remote_http)?;
         Ok(config)
     }
 
@@ -121,8 +120,8 @@ impl AgentConfig {
         self.validate_with_policy(false)
     }
 
-    fn validate_with_policy(&self, allow_insecure_remote_http_dev: bool) -> Result<()> {
-        validate_server_url_with_policy(&self.server_url, allow_insecure_remote_http_dev)?;
+    fn validate_with_policy(&self, allow_insecure_remote_http: bool) -> Result<()> {
+        validate_server_url_with_policy(&self.server_url, allow_insecure_remote_http)?;
         if self.heartbeat_interval_seconds == 0 || self.request_timeout_seconds == 0 {
             return Err(AgentError::Configuration(
                 "Los intervalos de heartbeat y timeout deben ser mayores que cero.",
@@ -143,7 +142,7 @@ pub fn validate_server_url(value: &str) -> Result<String> {
 
 pub fn validate_server_url_with_policy(
     value: &str,
-    allow_insecure_remote_http_dev: bool,
+    allow_insecure_remote_http: bool,
 ) -> Result<String> {
     let mut url = Url::parse(value.trim())
         .map_err(|_| AgentError::Configuration("La URL del backend no es válida."))?;
@@ -158,9 +157,9 @@ pub fn validate_server_url_with_policy(
             "Usa una URL base HTTP(S), sin credenciales, ruta, query ni fragmento.",
         ));
     }
-    if url.scheme() == "http" && !is_loopback(&url) && !allow_insecure_remote_http_dev {
+    if url.scheme() == "http" && !is_loopback(&url) && !allow_insecure_remote_http {
         return Err(AgentError::Configuration(
-            "HTTP remoto requiere autorización explícita de desarrollo; usa HTTPS fuera de ese modo.",
+            "HTTP remoto requiere autorización explícita; usa HTTPS en redes no confiables.",
         ));
     }
     url.set_path("/");
@@ -252,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn permits_remote_http_only_with_explicit_development_policy() {
+    fn permits_remote_http_only_with_explicit_policy() {
         assert_eq!(
             validate_server_url_with_policy("http://192.168.1.100:9011", true).unwrap(),
             "http://192.168.1.100:9011"

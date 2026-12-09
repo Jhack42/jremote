@@ -8,9 +8,6 @@ on:
 permissions:
   contents: read
 
-env:
-  VITE_API_URL: ${{ vars.VITE_API_URL }}
-
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

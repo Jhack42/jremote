@@ -49,7 +49,7 @@ export async function apiRequest(path: string, init: RequestInit = {}): Promise<
   const baseUrl = getApiBaseUrl()
   if (!baseUrl) {
     throw new ApiError(
-      'Configura NEXT_PUBLIC_API_URL (Web) o VITE_API_URL (Desktop) para conectar con el backend JRemote.',
+      'Configura NEXT_PUBLIC_API_URL (Web) o la URL del backend en Ajustes > Conexión (Desktop) para conectar con JRemote.',
       'API_NOT_CONFIGURED'
     )
   }

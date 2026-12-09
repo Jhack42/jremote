@@ -8,6 +8,8 @@ import type {
 } from '../renderer/src/types'
 
 interface JRemoteApi {
+  loadBackendUrl: () => Promise<{ url: string; error: string | null }>
+  saveBackendUrl: (url: string) => Promise<string>
   loadAuthSession: () => Promise<{
     accessToken: string | null
     apiOrigin: string

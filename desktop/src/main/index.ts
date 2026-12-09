@@ -10,7 +10,7 @@ import {
   type IpcMainInvokeEvent
 } from 'electron'
 import { execFile } from 'node:child_process'
-import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { hostname } from 'os'
@@ -20,6 +20,7 @@ import { autoUpdater, type UpdateInfo } from 'electron-updater'
 import icon from '../../resources/icon.png?asset'
 import { AgentProcessManager } from './agentProcessManager'
 import type { AgentEvent, UpdateInstallResult, UpdateState, User } from '../renderer/src/types'
+import { normalizeBackendUrl } from '../shared/backendUrl'
 
 protocol.registerSchemesAsPrivileged([
   {
@@ -33,6 +34,8 @@ const hasSingleInstanceLock = app.requestSingleInstanceLock()
 let mainWindow: BrowserWindow | null = null
 let agentManager: AgentProcessManager | null = null
 let isQuitting = false
+let configuredBackendUrl = __JREMOTE_DEFAULT_BACKEND_URL__
+let backendConfigError: string | null = null
 let updateCheckPromise: Promise<void> | null = null
 let updateDownloadPromise: Promise<void> | null = null
 let lastUpdateCheckAt: number | null = null
@@ -54,6 +57,7 @@ let updateState: UpdateState = {
   message: null
 }
 const authSessionPath = (): string => join(app.getPath('userData'), 'auth-session.bin')
+const backendUrlPath = (): string => join(app.getPath('userData'), 'backend-url.txt')
 let pendingOAuthDeepLink =
   process.argv.map(parseOAuthDeepLink).find((url): url is URL => url !== null) ?? null
 
@@ -456,9 +460,52 @@ async function loadPersistedAuthSession(): Promise<PersistedAuthSession | null> 
   return parsed
 }
 
+async function loadConfiguredBackendUrl(): Promise<string> {
+  try {
+    return normalizeBackendUrl(await readFile(backendUrlPath(), 'utf8'))
+  } catch (error) {
+    if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ENOENT') {
+      return __JREMOTE_DEFAULT_BACKEND_URL__
+    }
+    throw new Error('No se pudo cargar la URL guardada del backend.', { cause: error })
+  }
+}
+
+async function persistBackendUrl(backendUrl: string): Promise<void> {
+  const path = backendUrlPath()
+  const temporaryPath = `${path}.tmp-${process.pid}`
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 })
+  try {
+    await writeFile(temporaryPath, backendUrl, { mode: 0o600 })
+    await chmod(temporaryPath, 0o600)
+    await rename(temporaryPath, path)
+  } catch (cause) {
+    await rm(temporaryPath, { force: true })
+    throw new Error('No se pudo guardar la URL del backend.', { cause })
+  }
+}
+
+function contentSecurityPolicy(): string {
+  const connectSources = ["'self'"]
+  if (configuredBackendUrl) {
+    const backendUrl = new URL(configuredBackendUrl)
+    connectSources.push(backendUrl.origin)
+    backendUrl.protocol = backendUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+    connectSources.push(backendUrl.origin)
+  }
+  return [
+    "default-src 'self'",
+    `connect-src ${connectSources.join(' ')}`,
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    "media-src 'self' blob:"
+  ].join('; ')
+}
+
 function registerAppProtocol(): void {
   const rendererRoot = resolve(__dirname, '../renderer')
-  protocol.handle('jremote', (request) => {
+  protocol.handle('jremote', async (request) => {
     const url = new URL(request.url)
     if (url.host !== 'app' || request.method !== 'GET') {
       return new Response('No encontrado.', { status: 404 })
@@ -474,11 +521,54 @@ function registerAppProtocol(): void {
     if (filePath !== rendererRoot && !filePath.startsWith(`${rendererRoot}${sep}`)) {
       return new Response('Ruta no autorizada.', { status: 403 })
     }
-    return net.fetch(pathToFileURL(filePath).toString())
+    const response = await net.fetch(pathToFileURL(filePath).toString())
+    if (pathname !== '/index.html') return response
+    const headers = new Headers(response.headers)
+    headers.set('Content-Security-Policy', contentSecurityPolicy())
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers
+    })
   })
 }
 
 function registerIpcHandlers(): void {
+  ipcMain.handle('jremote:backend-url-load', (event) => {
+    validateIpcSender(event)
+    return { url: configuredBackendUrl, error: backendConfigError }
+  })
+
+  ipcMain.handle('jremote:backend-url-save', async (event, value: unknown) => {
+    validateIpcSender(event)
+    const backendUrl = normalizeBackendUrl(value)
+    const previousBackendUrl = configuredBackendUrl
+    const manager = agentManager
+    if (!manager) throw new Error('El gestor del agente todavía no está disponible.')
+
+    if (backendUrl !== previousBackendUrl) await manager.updateBackendUrl(backendUrl)
+    try {
+      await persistBackendUrl(backendUrl)
+    } catch (cause) {
+      if (backendUrl !== previousBackendUrl) {
+        try {
+          await manager.updateBackendUrl(previousBackendUrl)
+        } catch (rollbackCause) {
+          const detail =
+            rollbackCause instanceof Error ? rollbackCause.message : String(rollbackCause)
+          throw new Error(`No se pudo guardar la URL nueva ni restaurar la anterior: ${detail}`, {
+            cause: rollbackCause
+          })
+        }
+      }
+      throw cause
+    }
+
+    configuredBackendUrl = backendUrl
+    backendConfigError = null
+    return backendUrl
+  })
+
   ipcMain.handle('jremote:auth-session-load', async (event) => {
     validateIpcSender(event)
     return loadPersistedAuthSession()
@@ -739,6 +829,7 @@ function createWindow(initialUrl?: string): void {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      allowRunningInsecureContent: true,
       sandbox: true
     }
   })
@@ -768,11 +859,18 @@ function createWindow(initialUrl?: string): void {
   })
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (!hasSingleInstanceLock) return
   electronApp.setAppUserModelId('com.jremote.app')
   configureAutoUpdater()
   registerProtocolClient()
+  try {
+    configuredBackendUrl = await loadConfiguredBackendUrl()
+  } catch (error) {
+    backendConfigError =
+      error instanceof Error ? error.message : 'No se pudo cargar la URL guardada del backend.'
+    console.error('[JRemote Desktop] Error al cargar la configuración del backend.', error)
+  }
   agentManager = new AgentProcessManager({
     executablePath: join(
       app.isPackaged ? process.resourcesPath : app.getAppPath(),
@@ -780,7 +878,7 @@ app.whenReady().then(() => {
         ? `bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
         : `resources/bin/jremote-agent${process.platform === 'win32' ? '.exe' : ''}`
     ),
-    backendUrl: __JREMOTE_BACKEND_URL__,
+    backendUrl: configuredBackendUrl,
     developmentMode: __JREMOTE_DEVELOPMENT_MODE__,
     userDataPath: app.getPath('userData'),
     onEvent: (event: AgentEvent) => {

@@ -1260,6 +1260,43 @@ code {
   color: var(--text);
   font-size: 10px;
 }
+.backend-url-setting {
+  display: grid;
+  gap: 6px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.backend-url-setting > label {
+  font-size: 10px;
+  font-weight: 540;
+}
+.backend-url-setting > span,
+.backend-url-security {
+  color: var(--text-muted);
+  font-size: 9px;
+}
+.backend-url-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.backend-url-form input {
+  flex: 1;
+  min-width: 0;
+}
+.settings-content .backend-url-form .button {
+  flex-shrink: 0;
+  margin-top: 0;
+}
+.backend-url-error {
+  margin: 0;
+  color: #ff7777;
+  font-size: 9px;
+}
+.backend-url-security {
+  margin: 0;
+  line-height: 1.5;
+}
 .toggle {
   display: flex;
   align-items: center;
