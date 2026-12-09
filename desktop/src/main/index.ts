@@ -623,6 +623,7 @@ function registerIpcHandlers(): void {
       name: agent?.deviceInfo?.hostname ?? hostname(),
       id: agent?.deviceInfo?.deviceId ?? null,
       operatingSystem: getOperatingSystem(),
+      osVersion: agent?.deviceInfo?.osVersion ?? null,
       agentStatus,
       localAddress: null,
       agentVersion: agent?.version ?? null,
@@ -635,6 +636,31 @@ function registerIpcHandlers(): void {
     validateIpcSender(event)
     return agentManager?.snapshot() ?? null
   })
+
+  ipcMain.handle('jremote:wallpaper-local', async (event) => {
+    validateIpcSender(event)
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    return agentManager.getLocalWallpaper()
+  })
+
+  ipcMain.handle('jremote:wallpaper-load', async (event, deviceId: unknown) => {
+    validateIpcSender(event)
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    if (typeof deviceId !== 'string') throw new Error('El ID del equipo no es válido.')
+    return agentManager.loadWallpaper(deviceId)
+  })
+
+  ipcMain.handle(
+    'jremote:wallpaper-save',
+    async (event, deviceId: unknown, jpegBase64: unknown) => {
+      validateIpcSender(event)
+      if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+      if (typeof deviceId !== 'string' || typeof jpegBase64 !== 'string') {
+        throw new Error('Los datos del fondo recibido no son válidos.')
+      }
+      await agentManager.saveWallpaper(deviceId, jpegBase64)
+    }
+  )
 
   ipcMain.handle('jremote:agent-start', async (event) => {
     validateIpcSender(event)

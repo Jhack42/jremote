@@ -22,6 +22,9 @@ interface JRemoteApi {
   }) => Promise<void>
   clearAuthSession: () => Promise<void>
   getLocalDeviceInfo: () => Promise<LocalDeviceInfo>
+  getLocalWallpaper: () => Promise<string | null>
+  loadWallpaper: (deviceId: string) => Promise<string | null>
+  saveWallpaper: (deviceId: string, jpegBase64: string) => Promise<void>
   getAgentState: () => Promise<AgentProcessState | null>
   startAgent: () => Promise<AgentProcessState | null>
   stopAgent: () => Promise<AgentProcessState | null>

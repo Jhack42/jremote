@@ -122,7 +122,7 @@ export function DeviceRegistrationDialog({
       deviceName,
       hostname: hostname || null,
       operatingSystem,
-      osVersion: null,
+      osVersion: localDevice?.osVersion ?? null,
       architecture: null,
       agentVersion: null
     })

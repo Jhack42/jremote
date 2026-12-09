@@ -3,6 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter},
@@ -455,8 +456,9 @@ fn handle_request(
     };
 
     let mut blocked_active_sessions = None;
-    let response = if request.get("type").and_then(Value::as_str) != Some("request") {
-        Err("El tipo de solicitud no es válido.")
+    let response: std::result::Result<Value, String> =
+        if request.get("type").and_then(Value::as_str) != Some("request") {
+        Err("El tipo de solicitud no es válido.".to_owned())
     } else {
         match request.get("command").and_then(Value::as_str) {
             Some("status") => Ok(json!({
@@ -477,13 +479,43 @@ fn handle_request(
                     "deviceId": device_id
                 }))
             }
+            Some("wallpaper-local") => Ok(json!({
+                "jpegBase64": crate::wallpaper::local_wallpaper()
+                    .map(|jpeg| STANDARD.encode(jpeg))
+            })),
+            Some("wallpaper-save") => {
+                let device_id = request.get("deviceId").and_then(Value::as_str);
+                let jpeg_base64 = request.get("jpegBase64").and_then(Value::as_str);
+                match (device_id, jpeg_base64) {
+                    (Some(device_id), Some(jpeg_base64)) if jpeg_base64.len() <= 256 * 1024 => {
+                        match STANDARD.decode(jpeg_base64) {
+                            Ok(jpeg) => crate::wallpaper::store_for_device(device_id, &jpeg)
+                                .map(|()| json!({ "saved": true })),
+                            Err(_) => Err("La imagen de fondo codificada no es válida.".to_owned()),
+                        }
+                    }
+                    _ => Err("La solicitud de guardado de fondo no es válida.".to_owned()),
+                }
+            }
+            Some("wallpaper-load") => {
+                match request.get("deviceId").and_then(Value::as_str) {
+                    Some(device_id) => crate::wallpaper::load_for_device(device_id).map(
+                        |wallpaper| {
+                            json!({
+                                "jpegBase64": wallpaper.map(|jpeg| STANDARD.encode(jpeg))
+                            })
+                        },
+                    ),
+                    None => Err("El identificador del equipo no es válido.".to_owned()),
+                }
+            }
             Some("set-remote-access") => {
                 match request.get("remoteAccessAllowed").and_then(Value::as_bool) {
                     Some(allowed) => {
                         remote_access.send_replace(allowed);
                         Ok(json!({ "remoteAccessAllowed": allowed }))
                     }
-                    None => Err("El permiso de acceso remoto no es válido."),
+                    None => Err("El permiso de acceso remoto no es válido.".to_owned()),
                 }
             }
             Some("shutdown") => {
@@ -496,11 +528,11 @@ fn handle_request(
                     })),
                     Err(active_session_count) => {
                         blocked_active_sessions = Some(active_session_count);
-                        Err("Hay sesiones remotas activas. Confirma su cierre antes de continuar.")
+                        Err("Hay sesiones remotas activas. Confirma su cierre antes de continuar.".to_owned())
                     }
                 }
             }
-            _ => Err("El comando solicitado no está permitido."),
+            _ => Err("El comando solicitado no está permitido.".to_owned()),
         }
     };
 

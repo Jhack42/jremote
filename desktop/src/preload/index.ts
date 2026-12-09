@@ -17,6 +17,11 @@ const jremote = {
     ipcRenderer.invoke('jremote:auth-session-save', session),
   clearAuthSession: () => ipcRenderer.invoke('jremote:auth-session-clear'),
   getLocalDeviceInfo: () => ipcRenderer.invoke('jremote:device-info'),
+  getLocalWallpaper: (): Promise<string | null> => ipcRenderer.invoke('jremote:wallpaper-local'),
+  loadWallpaper: (deviceId: string): Promise<string | null> =>
+    ipcRenderer.invoke('jremote:wallpaper-load', deviceId),
+  saveWallpaper: (deviceId: string, jpegBase64: string): Promise<void> =>
+    ipcRenderer.invoke('jremote:wallpaper-save', deviceId, jpegBase64),
   getAgentState: () => ipcRenderer.invoke('jremote:agent-state'),
   startAgent: () => ipcRenderer.invoke('jremote:agent-start'),
   stopAgent: () => ipcRenderer.invoke('jremote:agent-stop'),

@@ -55,6 +55,7 @@ export interface LanDevice {
   id: string
   name: string
   operatingSystem: OperatingSystem
+  osVersion?: string | null
   ipAddress: string
   status: 'online' | 'offline' | 'removed'
   lastSeenMs: number
@@ -83,6 +84,7 @@ export interface Device {
   name: string
   hostname?: string | null
   operatingSystem: OperatingSystem
+  osVersion?: string | null
   status: DeviceStatus
   lastSeen: string
   favorite: boolean
@@ -102,6 +104,7 @@ export interface Connection {
 export interface RemoteSession {
   id: string
   device: Device
+  sourceDeviceId?: string | null
   status: ConnectionStatus
   startedAt: string
   demo: boolean
@@ -128,6 +131,7 @@ export interface LocalDeviceInfo {
   name: string
   id: string | null
   operatingSystem: OperatingSystem
+  osVersion?: string | null
   agentStatus: AgentStatus
   localAddress: string | null
   agentVersion: string | null

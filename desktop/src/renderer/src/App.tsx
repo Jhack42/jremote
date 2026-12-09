@@ -812,7 +812,10 @@ function App(): React.JSX.Element {
         },
         ...items
       ])
-      setSession(createdSession)
+      setSession({
+        ...createdSession,
+        sourceDeviceId: devices.find((device) => isCurrentDevice(device, localDevice))?.id ?? null
+      })
       setAuthDevice(null)
     } catch (error) {
       setConnectionError(error instanceof Error ? error.message : 'No se pudo iniciar la sesión.')
@@ -1433,6 +1436,9 @@ function isLanDevice(
       operatingSystem === 'macOS' ||
       operatingSystem === 'Linux' ||
       operatingSystem === 'Unknown') &&
+    (value.osVersion === undefined ||
+      value.osVersion === null ||
+      typeof value.osVersion === 'string') &&
     typeof value.ipAddress === 'string' &&
     (value.status === 'online' || value.status === 'offline') &&
     typeof value.lastSeenMs === 'number' &&
@@ -1442,6 +1448,14 @@ function isLanDevice(
     typeof value.fingerprint === 'string' &&
     value.fingerprint === value.id
   )
+}
+
+function isCurrentDevice(device: Device, localDevice: LocalDeviceInfo | null): boolean {
+  if (!localDevice || device.operatingSystem !== localDevice.operatingSystem) return false
+  const localHostname = localDevice.name.trim().toLocaleLowerCase()
+  const backendHostname = device.hostname?.trim().toLocaleLowerCase()
+  const backendName = device.name.trim().toLocaleLowerCase()
+  return backendHostname ? backendHostname === localHostname : backendName === localHostname
 }
 
 export default App

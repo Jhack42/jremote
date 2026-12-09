@@ -20,7 +20,8 @@ pub struct SystemInfo {
 impl SystemInfo {
     pub fn collect() -> Self {
         let hostname = sysinfo::System::host_name().filter(|value| !value.trim().is_empty());
-        let os_version = sysinfo::System::os_version().filter(|value| !value.trim().is_empty());
+        let os_version =
+            sysinfo::System::long_os_version().filter(|value| !value.trim().is_empty());
         let operating_system = match std::env::consts::OS {
             "windows" => OperatingSystem::Windows,
             "linux" => OperatingSystem::Linux,

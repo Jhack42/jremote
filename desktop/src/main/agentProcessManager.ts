@@ -18,11 +18,15 @@ const MAX_PROTOCOL_LINE_LENGTH = 1024 * 1024
 const MAX_RESTART_ATTEMPTS = 3
 const MAX_RECENT_DIAGNOSTICS = 10
 const MAX_DIAGNOSTIC_LENGTH = 2000
+const MAX_WALLPAPER_BASE64_LENGTH = 256 * 1024
 
 type AgentCommand =
   | 'status'
   | 'version'
   | 'device-info'
+  | 'wallpaper-local'
+  | 'wallpaper-load'
+  | 'wallpaper-save'
   | 'enroll'
   | 'set-remote-access'
   | 'shutdown'
@@ -208,6 +212,50 @@ export class AgentProcessManager {
         this.publish({ type: 'error', message })
       })
     })
+  }
+
+  async getLocalWallpaper(): Promise<string | null> {
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para leer el fondo local.')
+    }
+    const response = await this.request(child, 'wallpaper-local', { timeoutMs: 15_000 })
+    return parseWallpaperResult(response.result)
+  }
+
+  async loadWallpaper(deviceId: string): Promise<string | null> {
+    validateWallpaperDeviceId(deviceId)
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para leer el fondo guardado.')
+    }
+    const response = await this.request(child, 'wallpaper-load', {
+      deviceId,
+      timeoutMs: 10_000
+    })
+    return parseWallpaperResult(response.result)
+  }
+
+  async saveWallpaper(deviceId: string, jpegBase64: string): Promise<void> {
+    validateWallpaperDeviceId(deviceId)
+    if (
+      jpegBase64.length === 0 ||
+      jpegBase64.length > MAX_WALLPAPER_BASE64_LENGTH ||
+      !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(jpegBase64)
+    ) {
+      throw new Error('La imagen de fondo codificada no es válida.')
+    }
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para guardar el fondo recibido.')
+    }
+    const response = await this.request(child, 'wallpaper-save', {
+      deviceId,
+      jpegBase64,
+      timeoutMs: 15_000
+    })
+    const result = asRecord(response.result)
+    if (result?.saved !== true) throw new Error('El agente no confirmó el guardado del fondo.')
   }
 
   async enroll(token: string): Promise<void> {
@@ -434,6 +482,8 @@ export class AgentProcessManager {
       allowActiveSessions?: boolean
       remoteAccessAllowed?: boolean
       token?: string
+      deviceId?: string
+      jpegBase64?: string
       timeoutMs?: number
     }
   ): Promise<AgentResponse> {
@@ -455,7 +505,9 @@ export class AgentProcessManager {
           ...(options?.remoteAccessAllowed !== undefined
             ? { remoteAccessAllowed: options.remoteAccessAllowed }
             : {}),
-          ...(options?.token ? { token: options.token } : {})
+          ...(options?.token ? { token: options.token } : {}),
+          ...(options?.deviceId ? { deviceId: options.deviceId } : {}),
+          ...(options?.jpegBase64 ? { jpegBase64: options.jpegBase64 } : {})
         })}\n`,
         (cause) => {
           if (!cause) return
@@ -691,6 +743,27 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
+}
+
+function validateWallpaperDeviceId(deviceId: string): void {
+  if (!/^(?:[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}|[\da-f]{64})$/i.test(deviceId)) {
+    throw new Error('El identificador del equipo no es válido para el fondo.')
+  }
+}
+
+function parseWallpaperResult(value: unknown): string | null {
+  const result = asRecord(value)
+  const jpegBase64 = result?.jpegBase64
+  if (jpegBase64 === null) return null
+  if (
+    typeof jpegBase64 !== 'string' ||
+    jpegBase64.length === 0 ||
+    jpegBase64.length > MAX_WALLPAPER_BASE64_LENGTH ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(jpegBase64)
+  ) {
+    throw new Error('El agente respondió con un fondo de pantalla no válido.')
+  }
+  return jpegBase64
 }
 
 function isNonNegativeSafeInteger(value: unknown): value is number {

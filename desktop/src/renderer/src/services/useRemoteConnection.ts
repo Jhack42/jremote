@@ -6,6 +6,8 @@ import type { RemoteSession } from '../types'
 
 const screenChannelLabel = 'jremote-screen-v1'
 const pointerChannelLabel = 'jremote-pointer-v1'
+const wallpaperChannelLabel = 'jremote-wallpaper-v1'
+const maxWallpaperBytes = 192 * 1024
 type ConnectionState = 'connecting' | 'connected' | 'failed' | 'closed'
 type RemoteInputStatus = 'disabled' | 'requesting' | 'ready' | 'denied' | 'error'
 export type VideoResolution = 360 | 480 | 720 | 900 | 1080
@@ -452,6 +454,35 @@ export function useRemoteConnection(
           )
         }
       }
+
+      function decodeBase64(value: string): Uint8Array | null {
+        if (
+          value.length > Math.ceil((maxWallpaperBytes * 4) / 3) ||
+          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
+        ) {
+          return null
+        }
+        const binary = window.atob(value)
+        return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+      }
+
+      function encodeBase64(bytes: Uint8Array): string {
+        let binary = ''
+        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+        }
+        return window.btoa(binary)
+      }
+
+      function isValidWallpaper(bytes: Uint8Array): boolean {
+        return (
+          bytes.length >= 3 &&
+          bytes.length <= maxWallpaperBytes &&
+          bytes[0] === 0xff &&
+          bytes[1] === 0xd8 &&
+          bytes[2] === 0xff
+        )
+      }
     },
     [clearVideoReconfigurationTimeout, onError]
   )
@@ -595,6 +626,63 @@ export function useRemoteConnection(
     const onDataChannel = (channel: RTCDataChannel): void => {
       if (!active) {
         channel.close()
+        return
+      }
+      if (channel.label === wallpaperChannelLabel) {
+        channel.binaryType = 'arraybuffer'
+        const sendLocalWallpaper = async (): Promise<void> => {
+          if (!session.sourceDeviceId) {
+            console.warn(
+              '[JRemote Desktop] No se envió el fondo local porque no se encontró el ID del equipo registrado.'
+            )
+            return
+          }
+          if (!window.jremote || channel.readyState !== 'open') return
+          const jpegBase64 = await window.jremote.getLocalWallpaper()
+          if (!jpegBase64 || !active || channel.readyState !== 'open') return
+          const jpeg = decodeBase64(jpegBase64)
+          if (!jpeg || !isValidWallpaper(jpeg)) {
+            console.warn('[JRemote Desktop] El agente local devolvió una miniatura no válida.')
+            return
+          }
+          channel.send(
+            JSON.stringify({
+              type: 'wallpaper-meta',
+              version: 1,
+              deviceId: session.sourceDeviceId
+            })
+          )
+          channel.send(jpeg)
+        }
+        const receiveWallpaper = async (data: unknown): Promise<void> => {
+          const buffer =
+            data instanceof ArrayBuffer
+              ? data
+              : data instanceof Blob
+                ? await data.arrayBuffer()
+                : null
+          if (!buffer || !isValidWallpaper(new Uint8Array(buffer))) {
+            console.warn('[JRemote Desktop] Se ignoró una imagen de fondo remota no válida.')
+            return
+          }
+          if (!window.jremote) return
+          await window.jremote.saveWallpaper(session.device.id, encodeBase64(new Uint8Array(buffer)))
+          console.info(`[JRemote Desktop] Se guardó el fondo de ${session.device.name}.`)
+        }
+        channel.addEventListener('open', () => {
+          void sendLocalWallpaper().catch((error: unknown) => {
+            console.warn('[JRemote Desktop] No se pudo enviar el fondo local.', error)
+          })
+        })
+        channel.addEventListener('message', (event: MessageEvent<unknown>) => {
+          if (!active) return
+          void receiveWallpaper(event.data).catch((error: unknown) => {
+            console.warn('[JRemote Desktop] No se pudo guardar el fondo recibido.', error)
+          })
+        })
+        channel.addEventListener('error', () => {
+          if (active) console.warn('[JRemote Desktop] Falló el canal de intercambio de fondos.')
+        })
         return
       }
       if (channel.label === pointerChannelLabel) {
@@ -891,6 +979,7 @@ export function useRemoteConnection(
       peerRef.current = peer
       peer.createDataChannel(screenChannelLabel)
       peer.createDataChannel(pointerChannelLabel, { ordered: false, maxRetransmits: 0 })
+      peer.createDataChannel(wallpaperChannelLabel)
       statsTimer = window.setInterval(() => {
         const currentPeer = peer
         if (!active) return

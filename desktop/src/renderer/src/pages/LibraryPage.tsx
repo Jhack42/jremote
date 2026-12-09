@@ -1,4 +1,5 @@
 import type { Connection, Device } from '../types'
+import { DeviceOsVisual } from '../components/DeviceOsVisual'
 import { Icon } from '../components/Icon'
 
 interface LibraryPageProps {
@@ -42,15 +43,14 @@ export function LibraryPage({
           <div className="device-list">
             {rows.map((device) => (
               <article className="device-card" key={device.id}>
-                <div className="device-glyph">
-                  <Icon name="monitor" size={20} />
-                </div>
+                <DeviceOsVisual device={device} />
                 <div className="device-copy">
                   <div className="device-name-row">
                     <h3>{device.name}</h3>
                   </div>
                   <p>
-                    {device.operatingSystem} <span className="separator-dot">·</span> {device.id}
+                    {device.osVersion ?? device.operatingSystem}{' '}
+                    <span className="separator-dot">·</span> {device.id}
                   </p>
                   <div className="device-status-line">
                     <span

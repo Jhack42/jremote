@@ -26,6 +26,7 @@ function mapDevice(device: BackendDevice): Device {
     name: device.deviceName,
     hostname: device.hostname,
     operatingSystem: mapOperatingSystem(device.operatingSystem),
+    osVersion: device.osVersion,
     status: device.status === 'ONLINE' ? 'online' : device.status === 'BUSY' ? 'busy' : 'offline',
     lastSeen: device.lastSeenAt
       ? new Date(device.lastSeenAt).toLocaleString()

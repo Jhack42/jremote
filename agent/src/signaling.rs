@@ -193,7 +193,7 @@ fn agent_environment_payload() -> Value {
     json!({
         "operatingSystem": operating_system,
         "osName": os_name,
-        "osVersion": sysinfo::System::os_version(),
+        "osVersion": sysinfo::System::long_os_version(),
         "sessionType": session_type
     })
 }
@@ -1273,6 +1273,11 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             ));
             return;
         }
+        if channel_label == "jremote-wallpaper-v1" {
+            let session_id = self.session_id.clone();
+            tokio::spawn(exchange_wallpaper_channel(channel, session_id));
+            return;
+        }
         if channel_label != "jremote-screen-v1" {
             warn!(
                 session_id = %self.session_id,
@@ -1547,6 +1552,70 @@ async fn send_system_audio(
                 return;
             }
             _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+}
+
+async fn exchange_wallpaper_channel(channel: Arc<dyn DataChannel>, session_id: String) {
+    let mut source_device_id: Option<String> = None;
+    loop {
+        match channel.poll().await {
+            Some(DataChannelEvent::OnOpen) => {
+                if let Some(jpeg) = crate::wallpaper::local_wallpaper() {
+                    if let Err(error) = channel.send(BytesMut::from(jpeg.as_slice())).await {
+                        warn!(
+                            session_id,
+                            reason = %error,
+                            "No se pudo enviar el fondo de pantalla al visor."
+                        );
+                        break;
+                    }
+                    info!(session_id, "Se envió la miniatura del fondo de pantalla.");
+                }
+            }
+            Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
+                let metadata = serde_json::from_slice::<Value>(&message.data);
+                source_device_id = metadata
+                    .ok()
+                    .filter(|value| {
+                        value.get("type").and_then(Value::as_str) == Some("wallpaper-meta")
+                            && value.get("version").and_then(Value::as_u64) == Some(1)
+                    })
+                    .and_then(|value| value.get("deviceId").and_then(Value::as_str).map(str::to_owned))
+                    .filter(|device_id| crate::wallpaper::is_device_id(device_id));
+                if source_device_id.is_none() {
+                    warn!(
+                        session_id,
+                        "Se ignoró metadato de wallpaper con formato o ID no válido."
+                    );
+                }
+            }
+            Some(DataChannelEvent::OnMessage(message)) => {
+                if message.data.len() > crate::wallpaper::MAX_WALLPAPER_BYTES {
+                    source_device_id = None;
+                    warn!(session_id, "Se rechazó un wallpaper que supera el tamaño permitido.");
+                    continue;
+                }
+                if let Some(device_id) = source_device_id.take()
+                    && let Err(error) =
+                        crate::wallpaper::store_for_device(&device_id, &message.data)
+                {
+                    warn!(
+                        session_id,
+                        reason = %error,
+                        "No se pudo guardar el wallpaper recibido."
+                    );
+                }
+            }
+            Some(DataChannelEvent::OnClose) | None => {
+                info!(session_id, "Canal de intercambio de wallpaper cerrado.");
+                break;
+            }
+            Some(DataChannelEvent::OnError) => {
+                warn!(session_id, "El canal de intercambio de wallpaper informó un error.");
+                break;
+            }
+            _ => {}
         }
     }
 }

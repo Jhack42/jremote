@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import type { Device, LanDevice, LocalDeviceInfo } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
+import { DeviceOsIcon } from '../components/DeviceOsIcon'
 import { Icon } from '../components/Icon'
 
 interface DevicesPageProps {
@@ -132,16 +133,19 @@ export function DevicesPage({
           <div className="device-list">
             {lanDevices.map((device) => (
               <article className="device-card" key={device.id}>
-                <div className={`device-glyph ${device.operatingSystem.toLowerCase()}`}>
-                  <Icon name="monitor" size={18} />
-                </div>
+                <DeviceOsIcon
+                  operatingSystem={device.operatingSystem}
+                  name={device.name}
+                  osVersion={device.osVersion}
+                />
                 <div className="device-copy">
                   <div className="device-name-row">
                     <h3>{device.name}</h3>
                     <span className="mini-demo">LAN</span>
                   </div>
                   <p>
-                    {device.operatingSystem} <span className="separator-dot">·</span>{' '}
+                    {device.osVersion ?? device.operatingSystem}{' '}
+                    <span className="separator-dot">·</span>{' '}
                     {device.ipAddress}
                   </p>
                   <div className="device-status-line">

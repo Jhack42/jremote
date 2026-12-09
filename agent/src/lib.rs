@@ -19,6 +19,7 @@ mod remote_input_windows;
 mod session_state;
 pub mod signaling;
 pub mod system;
+pub mod wallpaper;
 #[cfg(target_os = "linux")]
 pub(crate) mod video;
 #[cfg(target_os = "windows")]

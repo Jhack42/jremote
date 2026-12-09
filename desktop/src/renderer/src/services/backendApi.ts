@@ -17,6 +17,7 @@ export interface BackendDevice {
   deviceName: string
   hostname: string | null
   operatingSystem: 'WINDOWS' | 'LINUX' | 'MACOS' | 'OTHER'
+  osVersion?: string | null
   status: 'ONLINE' | 'OFFLINE' | 'BUSY'
   lastSeenAt: string | null
   permission: DevicePermission
@@ -239,6 +240,9 @@ function parseBackendDevice(value: unknown, favorite: boolean): BackendDevice {
       value.operatingSystem !== 'LINUX' &&
       value.operatingSystem !== 'MACOS' &&
       value.operatingSystem !== 'OTHER') ||
+    (value.osVersion !== undefined &&
+      value.osVersion !== null &&
+      typeof value.osVersion !== 'string') ||
     (value.status !== 'ONLINE' && value.status !== 'OFFLINE' && value.status !== 'BUSY') ||
     !(value.lastSeenAt === null || isTimestamp(value.lastSeenAt)) ||
     !isPermission(value.permission)
@@ -250,6 +254,7 @@ function parseBackendDevice(value: unknown, favorite: boolean): BackendDevice {
     deviceName: value.deviceName,
     hostname: typeof value.hostname === 'string' ? value.hostname : null,
     operatingSystem: value.operatingSystem,
+    osVersion: typeof value.osVersion === 'string' ? value.osVersion : null,
     status: value.status,
     lastSeenAt: value.lastSeenAt,
     permission: value.permission,

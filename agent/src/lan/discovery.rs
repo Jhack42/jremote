@@ -46,6 +46,8 @@ struct DiscoveryPayload {
     public_key: String,
     name: String,
     operating_system: String,
+    #[serde(default)]
+    os_version: Option<String>,
     timestamp_ms: u64,
     nonce: String,
 }
@@ -75,6 +77,7 @@ struct LanDeviceEvent {
     id: String,
     name: String,
     operating_system: String,
+    os_version: Option<String>,
     ip_address: String,
     status: &'static str,
     last_seen_ms: u64,
@@ -183,7 +186,12 @@ pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) ->
     loop {
         tokio::select! {
             _ = ticker.tick() => {
-                let beacon = create_beacon(&identity, &name, &operating_system)?;
+                let beacon = create_beacon(
+                    &identity,
+                    &name,
+                    &operating_system,
+                    system.os_version.as_deref(),
+                )?;
                 let bytes = serde_json::to_vec(&beacon)
                     .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
                 socket
@@ -230,6 +238,7 @@ fn create_beacon(
     identity: &LanIdentity,
     name: &str,
     operating_system: &str,
+    os_version: Option<&str>,
 ) -> Result<SignedBeacon> {
     let mut nonce = [0_u8; 16];
     SystemRandom::new()
@@ -241,6 +250,7 @@ fn create_beacon(
         public_key: identity.public_key.clone(),
         name: name.to_owned(),
         operating_system: operating_system.to_owned(),
+        os_version: os_version.map(str::to_owned),
         timestamp_ms: unix_time_ms(),
         nonce: URL_SAFE_NO_PAD.encode(nonce),
     };
@@ -296,6 +306,7 @@ fn publish_peer(
         id: peer.payload.device_id.clone(),
         name: peer.payload.name.clone(),
         operating_system: peer.payload.operating_system.clone(),
+        os_version: peer.payload.os_version.clone(),
         ip_address: peer.address.ip().to_string(),
         status: if peer.online { "online" } else { "offline" },
         last_seen_ms: peer.payload.timestamp_ms,
@@ -323,6 +334,7 @@ fn update_expired_peers(
                 id: id.clone(),
                 name: peer.payload.name.clone(),
                 operating_system: peer.payload.operating_system.clone(),
+                os_version: peer.payload.os_version.clone(),
                 ip_address: peer.address.ip().to_string(),
                 status: "offline",
                 last_seen_ms: peer.payload.timestamp_ms,
@@ -463,6 +475,7 @@ mod tests {
             public_key: URL_SAFE_NO_PAD.encode(public_key),
             name: "test-device".to_owned(),
             operating_system: "Linux".to_owned(),
+            os_version: Some("Linux (Ubuntu 24.04)".to_owned()),
             timestamp_ms: unix_time_ms(),
             nonce: URL_SAFE_NO_PAD.encode([7_u8; 16]),
         };

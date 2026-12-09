@@ -1,12 +1,6 @@
 import type { Device } from '../types'
+import { DeviceOsVisual } from './DeviceOsVisual'
 import { Icon } from './Icon'
-
-const osGlyph: Record<Device['operatingSystem'], string> = {
-  Windows: '⊞',
-  macOS: '⌘',
-  Linux: '⌁',
-  Unknown: '◉'
-}
 
 interface DeviceCardProps {
   device: Device
@@ -23,16 +17,15 @@ export function DeviceCard({
 }: DeviceCardProps): React.JSX.Element {
   return (
     <article className="device-card">
-      <div className={`device-glyph ${device.operatingSystem.toLowerCase()}`}>
-        {osGlyph[device.operatingSystem]}
-      </div>
+      <DeviceOsVisual device={device} />
       <div className="device-copy">
         <div className="device-name-row">
           <h3>{device.name}</h3>
           {device.demo && <span className="mini-demo">DEMO</span>}
         </div>
         <p>
-          {device.operatingSystem} <span className="separator-dot">·</span> {device.id}
+          {device.osVersion ?? device.operatingSystem}{' '}
+          <span className="separator-dot">·</span> {device.id}
         </p>
         <div className="device-status-line">
           <span
