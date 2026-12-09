@@ -2004,7 +2004,43 @@ async fn send_screen_linux(
                                                 VideoSettings::custom(height, fps)
                                             });
                                         if let Some(requested) = requested {
-                                            pending_profile = Some(requested);
+                                            if requested == profile {
+                                                if let Some(active_encoder) = encoder.as_ref() {
+                                                    announce_video_mode(
+                                                        &channel,
+                                                        json!({
+                                                            "type": "video-mode",
+                                                            "mode": "h264",
+                                                            "profile": profile.name(),
+                                                            "encoder": active_encoder.factory(),
+                                                            "bitrateControl": active_encoder.bitrate_control()
+                                                        }),
+                                                    )
+                                                    .await?;
+                                                } else if jpeg_fallback_requested {
+                                                    announce_video_mode(
+                                                        &channel,
+                                                        json!({
+                                                            "type": "video-mode",
+                                                            "mode": "jpeg",
+                                                            "profile": profile.name()
+                                                        }),
+                                                    )
+                                                    .await?;
+                                                } else if encoder_attempted {
+                                                    announce_video_mode(
+                                                        &channel,
+                                                        json!({
+                                                            "type": "video-mode",
+                                                            "mode": "unavailable",
+                                                            "reason": video_failure_reason
+                                                        }),
+                                                    )
+                                                    .await?;
+                                                }
+                                            } else {
+                                                pending_profile = Some(requested);
+                                            }
                                         } else {
                                             warn!(session_id, "El visor solicitó una resolución o FPS no compatibles.");
                                         }
@@ -2212,6 +2248,16 @@ async fn send_screen_linux(
                                 .await?;
                             }
                         }
+                    } else if jpeg_fallback_requested {
+                        announce_video_mode(
+                            &channel,
+                            json!({
+                                "type": "video-mode",
+                                "mode": "jpeg",
+                                "profile": profile.name()
+                            }),
+                        )
+                        .await?;
                     }
                 }
 

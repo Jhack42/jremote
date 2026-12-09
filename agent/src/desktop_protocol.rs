@@ -16,7 +16,7 @@ use crate::{
     api::ApiError, error::AgentError, system::SystemInfo,
 };
 
-const PROTOCOL_VERSION: u32 = 1;
+const PROTOCOL_VERSION: u32 = 2;
 
 pub async fn run() -> crate::error::Result<()> {
     crate::prepare_runtime().await;
@@ -568,7 +568,7 @@ mod tests {
         );
         assert_eq!(version["type"], "response");
         assert_eq!(version["id"], "v1");
-        assert_eq!(version["result"]["protocolVersion"], 1);
+        assert_eq!(version["result"]["protocolVersion"], 2);
         assert_eq!(version["result"]["version"], env!("CARGO_PKG_VERSION"));
 
         let status = handle_request(

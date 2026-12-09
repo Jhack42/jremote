@@ -291,18 +291,20 @@ impl XCapCapture {
                     }
                     let monitor = selected
                         .ok_or_else(|| "No se encontró una pantalla para capturar.".to_owned())?;
-                    let first_frame = monitor.capture_image().map_err(|error| error.to_string())?;
-                    Ok::<_, String>((monitor, first_frame))
+                    let monitor_x = monitor.x().map_err(|error| error.to_string())?;
+                    let monitor_y = monitor.y().map_err(|error| error.to_string())?;
+                    let first_frame = capture_xcap_frame(&monitor, monitor_x, monitor_y)?;
+                    Ok::<_, String>((monitor, monitor_x, monitor_y, first_frame))
                 })();
 
                 match result {
-                    Ok((monitor, first_frame)) => {
+                    Ok((monitor, monitor_x, monitor_y, first_frame)) => {
                         if initialized_sender.send(Ok(first_frame)).is_err() {
                             return;
                         }
                         while let Ok(response) = request_receiver.recv() {
-                            let _ = response
-                                .send(monitor.capture_image().map_err(|error| error.to_string()));
+                            let _ =
+                                response.send(capture_xcap_frame(&monitor, monitor_x, monitor_y));
                         }
                     }
                     Err(error) => {
@@ -339,6 +341,156 @@ impl ScreenCapture for XCapCapture {
             .await
             .map_err(|error| format!("El worker de captura XCap no respondió: {error}"))?
     }
+}
+
+fn capture_xcap_frame(monitor: &xcap::Monitor, x: i32, y: i32) -> CaptureResult<RgbaImage> {
+    let mut frame = monitor.capture_image().map_err(|error| error.to_string())?;
+    #[cfg(target_os = "windows")]
+    if let Err(error) = draw_windows_cursor(&mut frame, x, y) {
+        static CURSOR_CAPTURE_WARNING: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        if CURSOR_CAPTURE_WARNING.set(()).is_ok() {
+            warn!(reason = %error, "No se pudo incluir el cursor del sistema en la captura.");
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (x, y);
+    Ok(frame)
+}
+
+#[cfg(target_os = "windows")]
+fn draw_windows_cursor(frame: &mut RgbaImage, monitor_x: i32, monitor_y: i32) -> CaptureResult<()> {
+    use std::{mem::size_of, ptr::null_mut, slice};
+    use windows_sys::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::{
+            BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection,
+            DIB_RGB_COLORS, DeleteDC, DeleteObject, HGDIOBJ, SelectObject,
+        },
+        UI::WindowsAndMessaging::{
+            CURSOR_SHOWING, CURSORINFO, DI_NORMAL, DrawIconEx, GetCursorInfo, GetIconInfo,
+            GetPhysicalCursorPos, ICONINFO,
+        },
+    };
+
+    fn win32_error(api: &str) -> String {
+        format!("{api} failed: {}", std::io::Error::last_os_error())
+    }
+
+    let mut cursor = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetCursorInfo(&mut cursor) } == 0 {
+        return Err(win32_error("GetCursorInfo"));
+    }
+    if cursor.flags & CURSOR_SHOWING == 0 {
+        return Ok(());
+    }
+    let mut cursor_position = POINT::default();
+    if unsafe { GetPhysicalCursorPos(&mut cursor_position) } == 0 {
+        return Err(win32_error("GetPhysicalCursorPos"));
+    }
+
+    let mut icon_info = ICONINFO::default();
+    if unsafe { GetIconInfo(cursor.hCursor, &mut icon_info) } == 0 {
+        return Err(win32_error("GetIconInfo"));
+    }
+    let hotspot_x = icon_info.xHotspot as i32;
+    let hotspot_y = icon_info.yHotspot as i32;
+    unsafe {
+        if !icon_info.hbmMask.is_null() {
+            DeleteObject(icon_info.hbmMask as HGDIOBJ);
+        }
+        if !icon_info.hbmColor.is_null() {
+            DeleteObject(icon_info.hbmColor as HGDIOBJ);
+        }
+    }
+
+    let width = i32::try_from(frame.width())
+        .map_err(|_| "La captura supera el ancho compatible con GDI.".to_owned())?;
+    let height = i32::try_from(frame.height())
+        .map_err(|_| "La captura supera el alto compatible con GDI.".to_owned())?;
+    let mut bitmap_info = BITMAPINFO::default();
+    bitmap_info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width,
+        biHeight: -height,
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..Default::default()
+    };
+
+    let dc = unsafe { CreateCompatibleDC(null_mut()) };
+    if dc.is_null() {
+        return Err(win32_error("CreateCompatibleDC"));
+    }
+    let mut dib_bits = null_mut();
+    let bitmap = unsafe {
+        CreateDIBSection(
+            dc,
+            &bitmap_info,
+            DIB_RGB_COLORS,
+            &mut dib_bits,
+            null_mut(),
+            0,
+        )
+    };
+    if bitmap.is_null() || dib_bits.is_null() {
+        unsafe {
+            DeleteDC(dc);
+        }
+        return Err(win32_error("CreateDIBSection"));
+    }
+
+    let source = frame.as_raw();
+    let target = unsafe { slice::from_raw_parts_mut(dib_bits.cast::<u8>(), source.len()) };
+    for (rgba, bgra) in source.chunks_exact(4).zip(target.chunks_exact_mut(4)) {
+        bgra[0] = rgba[2];
+        bgra[1] = rgba[1];
+        bgra[2] = rgba[0];
+        bgra[3] = rgba[3];
+    }
+
+    let previous_bitmap = unsafe { SelectObject(dc, bitmap as HGDIOBJ) };
+    if previous_bitmap.is_null() || previous_bitmap == -1_isize as HGDIOBJ {
+        unsafe {
+            DeleteObject(bitmap as HGDIOBJ);
+            DeleteDC(dc);
+        }
+        return Err(win32_error("SelectObject"));
+    }
+    let cursor_drawn = unsafe {
+        DrawIconEx(
+            dc,
+            cursor_position.x - monitor_x - hotspot_x,
+            cursor_position.y - monitor_y - hotspot_y,
+            cursor.hCursor,
+            0,
+            0,
+            0,
+            null_mut(),
+            DI_NORMAL,
+        )
+    } != 0;
+    for (bgra, rgba) in target
+        .chunks_exact(4)
+        .zip(frame.as_mut().chunks_exact_mut(4))
+    {
+        rgba[0] = bgra[2];
+        rgba[1] = bgra[1];
+        rgba[2] = bgra[0];
+        rgba[3] = bgra[3];
+    }
+    unsafe {
+        SelectObject(dc, previous_bitmap);
+        DeleteObject(bitmap as HGDIOBJ);
+        DeleteDC(dc);
+    }
+    if !cursor_drawn {
+        return Err(win32_error("DrawIconEx"));
+    }
+    Ok(())
 }
 
 fn encode_jpeg(frame: RgbaImage) -> CaptureResult<Vec<u8>> {

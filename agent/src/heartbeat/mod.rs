@@ -106,7 +106,10 @@ async fn run_with_shutdown(
                                 BackendConnectionState::Online,
                             ),
                         );
-                        info!("Heartbeat aceptado por el backend.");
+                        info!(
+                            heartbeat_status = status.as_str(),
+                            "Heartbeat aceptado por el backend."
+                        );
                         retry_delay = Duration::from_secs(1);
                         tokio::select! {
                             signal_result = shutdown.as_mut() => {
@@ -221,7 +224,7 @@ async fn shutdown_signal() -> Result<()> {
 mod tests {
     use std::{
         sync::{
-            Mutex,
+            Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
         },
         time::Duration,
@@ -257,6 +260,77 @@ mod tests {
     struct RecoverAfterOneFailure {
         requests: AtomicUsize,
         shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    struct EnableRemoteAccessAfterOfflineHeartbeat {
+        statuses: Arc<Mutex<Vec<String>>>,
+        remote_access_sender: tokio::sync::watch::Sender<bool>,
+        shutdown: Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    impl Respond for EnableRemoteAccessAfterOfflineHeartbeat {
+        fn respond(&self, request: &Request) -> ResponseTemplate {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+            let status = body["status"].as_str().unwrap().to_owned();
+            self.statuses.lock().unwrap().push(status.clone());
+
+            if status == "OFFLINE" {
+                self.remote_access_sender.send_replace(true);
+            } else if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
+                let _ = shutdown.send(());
+            }
+
+            ResponseTemplate::new(200).set_body_json(json!({
+                "success": true,
+                "devicePublicId": "f991ba5e-2a56-4ca7-bc52-bf4ea769c756",
+                "status": status,
+                "lastSeenAt": "2026-12-04T20:00:00Z"
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn reports_online_after_remote_access_is_granted() {
+        let server = MockServer::start().await;
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (remote_access_sender, remote_access) = tokio::sync::watch::channel(false);
+        let statuses = Arc::new(Mutex::new(Vec::new()));
+        Mock::given(method("POST"))
+            .and(path("/api/jremote/agent/heartbeat"))
+            .respond_with(EnableRemoteAccessAfterOfflineHeartbeat {
+                statuses: statuses.clone(),
+                remote_access_sender,
+                shutdown: Mutex::new(Some(shutdown_tx)),
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let mut config = AgentConfig::new(&server.uri()).unwrap();
+        config.heartbeat_interval_seconds = 60;
+        config.request_timeout_seconds = 1;
+        let client = ApiClient::new(&config).unwrap();
+        let shutdown = Box::pin(async move {
+            let _ = shutdown_rx.await;
+            Ok(())
+        });
+
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            run_with_shutdown(
+                client,
+                Zeroizing::new(TEST_TOKEN.to_owned()),
+                config,
+                shutdown,
+                None,
+                remote_access,
+            ),
+        )
+        .await
+        .expect("heartbeat loop should observe the permission change")
+        .unwrap();
+
+        assert_eq!(*statuses.lock().unwrap(), ["OFFLINE", "ONLINE"]);
     }
 
     impl Respond for RecoverAfterOneFailure {

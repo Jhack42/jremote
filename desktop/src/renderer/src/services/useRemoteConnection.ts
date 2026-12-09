@@ -364,10 +364,17 @@ export function useRemoteConnection(
   const currentFrameUrl = useRef<string | null>(null)
   const videoSettingsRef = useRef(videoSettings)
   const videoSettingsPendingRef = useRef(false)
-  const videoReconfigurationReadyRef = useRef(false)
+  const videoReconfigurationTimeoutRef = useRef<number | null>(null)
   const lastVideoFrameAtRef = useRef<number | null>(null)
   const hasReceivedVideoFrameRef = useRef(false)
   const renderedFrameCountRef = useRef(0)
+
+  const clearVideoReconfigurationTimeout = useCallback((): void => {
+    if (videoReconfigurationTimeoutRef.current !== null) {
+      window.clearTimeout(videoReconfigurationTimeoutRef.current)
+      videoReconfigurationTimeoutRef.current = null
+    }
+  }, [])
 
   const setVideoSettings = useCallback(
     (height: VideoResolution, fps: VideoFps): void => {
@@ -382,13 +389,22 @@ export function useRemoteConnection(
       const channel = screenChannel.current
       if (channel?.readyState === 'open') {
         try {
+          clearVideoReconfigurationTimeout()
           videoSettingsPendingRef.current = true
-          videoReconfigurationReadyRef.current = false
           setIsVideoReconfiguring(true)
+          videoReconfigurationTimeoutRef.current = window.setTimeout(() => {
+            if (!videoSettingsPendingRef.current) return
+            videoSettingsPendingRef.current = false
+            videoReconfigurationTimeoutRef.current = null
+            setIsVideoReconfiguring(false)
+            onError(
+              `No llegaron frames nuevos tras solicitar el cambio a ${height}p · ${fps} FPS en 15 segundos.`
+            )
+          }, 15000)
           channel.send(JSON.stringify({ type: 'video-settings', ...next }))
         } catch (error) {
+          clearVideoReconfigurationTimeout()
           videoSettingsPendingRef.current = false
-          videoReconfigurationReadyRef.current = false
           setIsVideoReconfiguring(false)
           onError(
             error instanceof Error ? error.message : 'No se pudo cambiar la calidad del vídeo.'
@@ -396,7 +412,7 @@ export function useRemoteConnection(
         }
       }
     },
-    [onError]
+    [clearVideoReconfigurationTimeout, onError]
   )
 
   const markVideoFramePresented = useCallback((): void => {
@@ -412,12 +428,12 @@ export function useRemoteConnection(
         Date.now() - lastVideoFrameAtRef.current <= 3000,
       lastFrameAgeMs: 0
     })
-    if (videoSettingsPendingRef.current && videoReconfigurationReadyRef.current) {
+    if (videoSettingsPendingRef.current) {
+      clearVideoReconfigurationTimeout()
       videoSettingsPendingRef.current = false
-      videoReconfigurationReadyRef.current = false
       setIsVideoReconfiguring(false)
     }
-  }, [])
+  }, [clearVideoReconfigurationTimeout])
 
   const retry = useCallback((): void => {
     setState('connecting')
@@ -425,8 +441,8 @@ export function useRemoteConnection(
     setPeerState('new')
     setScreenChannelState('connecting')
     setAgentPaired(false)
+    clearVideoReconfigurationTimeout()
     videoSettingsPendingRef.current = false
-    videoReconfigurationReadyRef.current = false
     setIsVideoReconfiguring(false)
     setMetrics(initialStreamMetrics())
     setFrameStatus({
@@ -442,7 +458,7 @@ export function useRemoteConnection(
     lastVideoFrameAtRef.current = null
     renderedFrameCountRef.current = 0
     setRetryVersion((version) => version + 1)
-  }, [])
+  }, [clearVideoReconfigurationTimeout])
 
   const canControl =
     (session.permission === 'OWNER' ||
@@ -516,8 +532,8 @@ export function useRemoteConnection(
         if (screenChannel.current === channel) screenChannel.current = null
         setScreenChannelState('closed')
         setInputStatus('disabled')
+        clearVideoReconfigurationTimeout()
         videoSettingsPendingRef.current = false
-        videoReconfigurationReadyRef.current = false
         setIsVideoReconfiguring(false)
       })
       channel.addEventListener('error', () => {
@@ -556,28 +572,24 @@ export function useRemoteConnection(
             setInputStatus(control.state)
           }
         } else if (control.type === 'video-mode') {
-          if (control.mode === 'h264') {
+          if (control.mode === 'h264' || control.mode === 'jpeg') {
             setMetrics((current) => ({
               ...current,
-              codec: 'H.264 / RTP',
+              codec: control.mode === 'h264' ? 'H.264 / RTP' : 'JPEG / DataChannel',
               encoder: typeof control.encoder === 'string' ? control.encoder : current.encoder,
               bitrateControl:
                 typeof control.bitrateControl === 'string'
                   ? control.bitrateControl
                   : current.bitrateControl
             }))
-            if (videoSettingsPendingRef.current) {
-              videoReconfigurationReadyRef.current = true
-              setIsVideoReconfiguring(true)
-            }
           } else {
+            clearVideoReconfigurationTimeout()
             setMetrics((current) => ({
               ...current,
-              codec: control.mode === 'jpeg' ? 'JPEG / DataChannel' : 'H.264 no disponible',
+              codec: 'H.264 no disponible',
               encoder: control.mode === 'unavailable' ? '—' : current.encoder
             }))
             videoSettingsPendingRef.current = false
-            videoReconfigurationReadyRef.current = false
             setIsVideoReconfiguring(false)
             if (control.mode === 'unavailable' && typeof control.reason === 'string') {
               onError(`El agente no pudo iniciar el vídeo: ${control.reason}`)
@@ -951,6 +963,7 @@ export function useRemoteConnection(
 
     return () => {
       active = false
+      clearVideoReconfigurationTimeout()
       unsubscribe()
       peer?.close()
       peerRef.current = null
@@ -966,7 +979,7 @@ export function useRemoteConnection(
       currentFrameUrl.current = null
       setFrameUrl(null)
     }
-  }, [markVideoFramePresented, session.id, onError, retryVersion])
+  }, [clearVideoReconfigurationTimeout, markVideoFramePresented, session.id, onError, retryVersion])
 
   const sendRemoteInput = useCallback(
     (action: string, fields: Record<string, string | number | boolean> = {}): boolean => {

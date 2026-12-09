@@ -1,3 +1,4 @@
+import 'sileo/styles.css'
 import './assets/main.css'
 
 import { StrictMode } from 'react'

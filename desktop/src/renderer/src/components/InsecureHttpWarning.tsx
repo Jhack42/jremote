@@ -1,11 +1,18 @@
+import { useEffect, useRef } from 'react'
+import { sileo } from 'sileo'
+
 import { isUsingInsecureRemoteHttp } from '../services/backendApi'
 
-export function InsecureHttpWarning(): React.JSX.Element | null {
-  if (!isUsingInsecureRemoteHttp()) return null
+export function useInsecureHttpWarning(): void {
+  const shown = useRef(false)
 
-  return (
-    <aside className="insecure-http-warning" role="alert">
-      HTTP remoto no cifra las comunicaciones. Úsalo solo en una red de desarrollo confiable.
-    </aside>
-  )
+  useEffect(() => {
+    if (!isUsingInsecureRemoteHttp() || shown.current) return
+    shown.current = true
+    sileo.warning({
+      title: 'HTTP remoto no cifra las comunicaciones',
+      description: 'Úsalo solo en una red de desarrollo confiable.',
+      duration: 5500
+    })
+  }, [])
 }

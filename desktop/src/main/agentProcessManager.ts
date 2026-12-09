@@ -13,7 +13,7 @@ import type {
   LanDiscoveryStatus
 } from '../renderer/src/types'
 
-const PROTOCOL_VERSION = 1
+const PROTOCOL_VERSION = 2
 const MAX_PROTOCOL_LINE_LENGTH = 1024 * 1024
 const MAX_RESTART_ATTEMPTS = 3
 const MAX_RECENT_DIAGNOSTICS = 10
