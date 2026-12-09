@@ -69,9 +69,10 @@ use std::os::unix::fs::PermissionsExt;
 
 use bytes::{BufMut, BytesMut};
 use futures_util::{SinkExt, StreamExt};
+#[cfg(target_os = "linux")]
+use rtc::media::Sample;
 use rtc::{
     interceptor::{BandwidthEstimator, EstimatorStats, Gcc, PacketReport, Registry},
-    media::Sample,
     media_stream::MediaStreamTrack,
     peer_connection::configuration::{
         interceptor_registry::{
@@ -113,6 +114,8 @@ use zeroize::Zeroizing;
 use crate::remote_input;
 #[cfg(target_os = "windows")]
 use crate::remote_input_windows;
+#[cfg(target_os = "windows")]
+use crate::windows_audio;
 use crate::{
     api::{ApiClient, ApiError},
     capture::CaptureManager,

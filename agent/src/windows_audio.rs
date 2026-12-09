@@ -13,8 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
 use webrtc::{
-    media_stream::track_local::static_sample::TrackLocalStaticSample,
-    rtp_transceiver::rtp_sender::RtpSender,
+    media_stream::track_local::static_sample::TrackLocalStaticSample, rtp_transceiver::RtpSender,
 };
 
 const SAMPLE_RATE: usize = 48_000;
