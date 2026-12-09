@@ -1964,13 +1964,24 @@ async fn send_screen_jpeg(
                                                             match remote_input_windows::ensure_cursor_visible() {
                                                                 Ok(guard) => _cursor_visibility_guard = Some(guard),
                                                                 Err(error) => {
+                                                                    remote_control_enabled.store(false, Ordering::Release);
+                                                                    release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                                                                    cursor_mode = remote_input_windows::CursorMode::Smooth;
+                                                                    send_remote_input_status(
+                                                                        &channel,
+                                                                        session_id,
+                                                                        "error",
+                                                                        Some("cursor-visibility-failed"),
+                                                                    )
+                                                                    .await;
                                                                     progress.record(
-                                                                        "remote-pointer",
-                                                                        "warning",
-                                                                        &format!("No se pudo hacer visible el cursor nativo de Windows: {error}"),
+                                                                        "remote-input",
+                                                                        "error",
+                                                                        &format!("No se activó el modo nativo porque no se pudo hacer visible el cursor de Windows: {error}"),
                                                                         json!({
-                                                                            "cursorMode": cursor_mode.as_str(),
-                                                                            "cursorVisibility": "failed"
+                                                                            "cursorMode": requested_cursor_mode.as_str(),
+                                                                            "cursorVisibility": "failed",
+                                                                            "inputMethod": "SendInput"
                                                                         }),
                                                                     );
                                                                     flush_agent_progress(
@@ -1980,6 +1991,7 @@ async fn send_screen_jpeg(
                                                                         session_id,
                                                                     )
                                                                     .await;
+                                                                    continue;
                                                                 }
                                                             }
                                                         }

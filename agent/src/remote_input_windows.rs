@@ -368,9 +368,24 @@ impl Drop for CursorVisibilityGuard {
 
 pub(super) fn ensure_cursor_visible() -> Result<CursorVisibilityGuard, String> {
     use std::mem::size_of;
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CURSOR_SHOWING, CURSORINFO, GetCursorInfo, ShowCursor,
     };
+
+    let mut session_id = 0;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut session_id) } == 0 {
+        return Err(format!(
+            "No se pudo identificar la sesión de Windows del agente: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if session_id == 0 {
+        return Err(
+            "El agente está en Session 0 y no puede mostrar el cursor del escritorio interactivo. Ejecuta el agente dentro de la sesión del usuario de Windows."
+                .to_owned(),
+        );
+    }
 
     let mut cursor = CURSORINFO {
         cbSize: size_of::<CURSORINFO>() as u32,

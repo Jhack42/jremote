@@ -266,3 +266,111 @@
 2026-12-09 14:32:10 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=7445a91e-8fa8-4498-a888-73367d1a83ba role=agent connectionId=af016ddc-a906-4a6d-8155-c77553dd19ee code=1006 reason=null removed=true
 2026-12-09 14:32:10 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=7445a91e-8fa8-4498-a888-73367d1a83ba role=viewer connectionId=b505f4f6-ed36-425f-9237-7535160b48ae code=1000 reason=Sesión finalizada removed=true
 2026-12-09 14:32:17 [executor-thread-7] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - No hay WebSockets activos al terminar sesión: sessionId=7445a91e-8fa8-4498-a888-73367d1a83ba reason=session-ended
+2026-12-09 14:43:17 [executor-thread-12] INFO  org.benchmark.jremote.JRemoteConnectionSessionService - Sesión remota creada: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 devicePublicId=319c515a-d2af-470d-b341-fbb677235b88
+2026-12-09 14:43:17 [vert.x-eventloop-thread-0] ERROR io.quarkus.websockets.next.runtime.Endpoints - Unhandled error occurred: WebSocket connection [endpointId=org.benchmark.controller.jremote.JRemoteSignalingEndpoint, path=/api/jremote/signaling/093e44a4-6612-4904-ae86-aad47dd03994/viewer, id=1decaacd-d2bd-417f-bf79-e1d766464da5]: java.net.SocketException: Connection reset
+	at java.base/sun.nio.ch.SocketChannelImpl.throwConnectionReset(SocketChannelImpl.java:399)
+	at java.base/sun.nio.ch.SocketChannelImpl.implRead(SocketChannelImpl.java:431)
+	at java.base/sun.nio.ch.SocketChannelImpl.read(SocketChannelImpl.java:489)
+	at io.netty.buffer.AdaptivePoolingAllocator$AdaptiveByteBuf.setBytes(AdaptivePoolingAllocator.java:2580)
+	at io.netty.buffer.AbstractByteBuf.writeBytes(AbstractByteBuf.java:1141)
+	at io.netty.channel.socket.nio.NioSocketChannel.doReadBytes(NioSocketChannel.java:350)
+	at io.netty.channel.nio.AbstractNioByteChannel$NioByteUnsafe.read(AbstractNioByteChannel.java:161)
+	at io.netty.channel.nio.AbstractNioChannel$AbstractNioUnsafe.handle(AbstractNioChannel.java:448)
+	at io.netty.channel.nio.NioIoHandler$DefaultNioRegistration.handle(NioIoHandler.java:388)
+	at io.netty.channel.nio.NioIoHandler.processSelectedKey(NioIoHandler.java:596)
+	at io.netty.channel.nio.NioIoHandler.processSelectedKeysOptimized(NioIoHandler.java:571)
+	at io.netty.channel.nio.NioIoHandler.processSelectedKeys(NioIoHandler.java:512)
+	at io.netty.channel.nio.NioIoHandler.run(NioIoHandler.java:484)
+	at io.netty.channel.SingleThreadIoEventLoop.runIo(SingleThreadIoEventLoop.java:274)
+	at io.netty.channel.SingleThreadIoEventLoop.run(SingleThreadIoEventLoop.java:210)
+	at io.netty.util.concurrent.SingleThreadEventExecutor$5.run(SingleThreadEventExecutor.java:1214)
+	at io.netty.util.internal.ThreadExecutorMap$2.run(ThreadExecutorMap.java:74)
+	at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
+	at java.base/java.lang.Thread.run(Thread.java:1474)
+
+2026-12-09 14:43:17 [vert.x-worker-thread-1] WARN  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Se rechazó señalización JRemote: role=viewer status=500 reason=No se pudo registrar la conexión WebSocket.
+2026-12-09 14:43:17 [vert.x-worker-thread-1] WARN  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Cerrando canal de señalización: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer status=500 reason=No se pudo registrar la conexión WebSocket.
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer connectionId=1decaacd-d2bd-417f-bf79-e1d766464da5 code=1006 reason=null removed=false
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Se unió participante de señalización: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer peerConnected=false
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización autorizado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer connectionId=803e30d6-3c7f-4ffe-ba6f-e97bf1029b41
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Se unió participante de señalización: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent peerConnected=true
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Señalización emparejada: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 viewer=803e30d6-3c7f-4ffe-ba6f-e97bf1029b41 agent=8f332eff-455b-4d26-9fe4-107f46f6268b
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización autorizado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent connectionId=8f332eff-455b-4d26-9fe4-107f46f6268b controlAllowed=true
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer type=offer state=null size=9098
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 from=viewer type=offer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent type=answer state=null size=5413
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 from=agent type=answer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer
+2026-12-09 14:43:17 [vert.x-worker-thread-1] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent type=peer-state state=connected size=92
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Peer WebRTC conectado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent
+2026-12-09 14:43:17 [vert.x-worker-thread-1] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 from=agent type=peer-state
+2026-12-09 14:54:34 [executor-thread-13] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Terminando señalización: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 reason=session-ended viewerConnected=true agentConnected=true
+2026-12-09 14:54:34 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=viewer connectionId=803e30d6-3c7f-4ffe-ba6f-e97bf1029b41 code=1000 reason=Sesión finalizada removed=true
+2026-12-09 14:54:34 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent type=error state=null size=130
+2026-12-09 14:54:34 [vert.x-worker-thread-3] ERROR org.benchmark.controller.jremote.JRemoteSignalingEndpoint - El agente reportó un error: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 reason=Envío del frame 11952 fallido: data channel closed
+2026-12-09 14:54:34 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Terminando señalización: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 reason=agent-failure viewerConnected=false agentConnected=false
+2026-12-09 14:54:34 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=093e44a4-6612-4904-ae86-aad47dd03994 role=agent connectionId=8f332eff-455b-4d26-9fe4-107f46f6268b code=1006 reason=null removed=true
+2026-12-09 14:54:40 [executor-thread-9] INFO  org.benchmark.jremote.JRemoteConnectionSessionService - Sesión remota creada: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd devicePublicId=319c515a-d2af-470d-b341-fbb677235b88
+2026-12-09 14:54:40 [vert.x-worker-thread-2] WARN  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Se rechazó señalización JRemote: role=viewer status=500 reason=No se pudo registrar la conexión WebSocket.
+2026-12-09 14:54:40 [vert.x-worker-thread-2] WARN  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Cerrando canal de señalización: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer status=500 reason=No se pudo registrar la conexión WebSocket.
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización cerrado: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer connectionId=8119e29f-65e6-417b-a239-1b8a80817d49 code=1006 reason=null removed=false
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Se unió participante de señalización: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer peerConnected=false
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización autorizado: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer connectionId=03fe90eb-7909-4d15-a121-9a5d75fc0313
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Se unió participante de señalización: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent peerConnected=true
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingHub - Señalización emparejada: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd viewer=03fe90eb-7909-4d15-a121-9a5d75fc0313 agent=0276e424-8305-44c6-915a-7f44f6080b5f
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Canal de señalización autorizado: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent connectionId=0276e424-8305-44c6-915a-7f44f6080b5f controlAllowed=true
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer type=offer state=null size=9098
+2026-12-09 14:54:40 [vert.x-worker-thread-2] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd from=viewer type=offer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-2] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent type=answer state=null size=5418
+2026-12-09 14:54:40 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd from=agent type=answer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent
+2026-12-09 14:54:40 [vert.x-worker-thread-3] DEBUG org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Candidato ICE recibido: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=viewer
+2026-12-09 14:54:40 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización recibida: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent type=peer-state state=connected size=92
+2026-12-09 14:54:40 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Peer WebRTC conectado: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd role=agent
+2026-12-09 14:54:40 [vert.x-worker-thread-3] INFO  org.benchmark.controller.jremote.JRemoteSignalingEndpoint - Señalización reenviada: sessionId=3c66c132-41da-445e-8b2c-e33bbe21bfdd from=agent type=peer-state
