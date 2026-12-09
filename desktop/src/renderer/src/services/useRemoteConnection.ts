@@ -10,6 +10,7 @@ type ConnectionState = 'connecting' | 'connected' | 'failed' | 'closed'
 type RemoteInputStatus = 'disabled' | 'requesting' | 'ready' | 'denied' | 'error'
 export type VideoResolution = 360 | 480 | 720 | 900 | 1080
 export type VideoFps = 15 | 24 | 30 | 45 | 60
+export type RemoteCursorMode = 'smooth' | 'native'
 
 interface VideoSettings {
   height: VideoResolution
@@ -345,7 +346,7 @@ export function useRemoteConnection(
   retry: () => void
   inputStatus: RemoteInputStatus
   canControl: boolean
-  toggleControl: () => void
+  toggleControl: (cursorMode?: RemoteCursorMode) => void
   sendPointerMove: (x: number, y: number) => void
   sendPointerButton: (button: number, pressed: boolean) => boolean
   sendPointerScroll: (dx: number, dy: number, finish: boolean) => void
@@ -1112,25 +1113,37 @@ export function useRemoteConnection(
     [onError]
   )
 
-  const toggleControl = useCallback((): void => {
-    if (!canControl) {
-      onError(
-        session.permission === 'VIEW'
-          ? 'Tu permiso solo permite visualizar el equipo remoto.'
-          : 'El control remoto está disponible actualmente para agentes Linux y Windows.'
-      )
-      return
-    }
-    if (inputStatus === 'ready' || inputStatus === 'requesting') {
-      if (sendRemoteInput('disable')) setInputStatus('disabled')
-      return
-    }
-    if (!sendRemoteInput('enable')) {
-      onError('El canal WebRTC no está disponible para solicitar control.')
-      return
-    }
-    setInputStatus('requesting')
-  }, [canControl, inputStatus, onError, sendRemoteInput, session.permission])
+  const toggleControl = useCallback(
+    (cursorMode: RemoteCursorMode = 'smooth'): void => {
+      if (!canControl) {
+        onError(
+          session.permission === 'VIEW'
+            ? 'Tu permiso solo permite visualizar el equipo remoto.'
+            : 'El control remoto está disponible actualmente para agentes Linux y Windows.'
+        )
+        return
+      }
+      if (inputStatus === 'ready' || inputStatus === 'requesting') {
+        if (sendRemoteInput('disable')) setInputStatus('disabled')
+        return
+      }
+      const fields: Record<string, string | number | boolean> =
+        session.device.operatingSystem === 'Windows' ? { cursorMode } : {}
+      if (!sendRemoteInput('enable', fields)) {
+        onError('El canal WebRTC no está disponible para solicitar control.')
+        return
+      }
+      setInputStatus('requesting')
+    },
+    [
+      canControl,
+      inputStatus,
+      onError,
+      sendRemoteInput,
+      session.device.operatingSystem,
+      session.permission
+    ]
+  )
 
   const sendPointerMove = useCallback(
     (x: number, y: number): void => {

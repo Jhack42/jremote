@@ -8,9 +8,25 @@ use serde_json::{Value, json};
 use tracing::{info, warn};
 use webrtc::data_channel::{DataChannel, DataChannelEvent};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum CursorMode {
+    #[default]
+    Smooth,
+    Native,
+}
+
+impl CursorMode {
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Smooth => "smooth",
+            Self::Native => "native",
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub(super) enum RemoteInputCommand {
-    Enable,
+    Enable { cursor_mode: CursorMode },
     Disable,
     PointerButton { button: i32, pressed: bool },
     PointerScroll { dx: f64, dy: f64 },
@@ -44,7 +60,17 @@ pub(super) fn parse_message(
         .filter(|sequence| *sequence > last_sequence)
         .ok_or("invalid-sequence")?;
     let command = match message.get("action").and_then(Value::as_str) {
-        Some("enable") => RemoteInputCommand::Enable,
+        Some("enable") => {
+            let cursor_mode = match message.get("cursorMode") {
+                None => CursorMode::Smooth,
+                Some(mode) => match mode.as_str() {
+                    Some("smooth") => CursorMode::Smooth,
+                    Some("native") => CursorMode::Native,
+                    _ => return Err("invalid-cursor-mode"),
+                },
+            };
+            RemoteInputCommand::Enable { cursor_mode }
+        }
         Some("disable") => RemoteInputCommand::Disable,
         Some("pointer-button") => {
             let button = message
@@ -328,6 +354,58 @@ pub(super) fn current_pointer_position() -> Result<PointerPosition, String> {
         screen_width: width,
         screen_height: height,
     })
+}
+
+pub(super) struct CursorVisibilityGuard {
+    increments: u32,
+}
+
+impl Drop for CursorVisibilityGuard {
+    fn drop(&mut self) {
+        restore_cursor_visibility(self.increments);
+    }
+}
+
+pub(super) fn ensure_cursor_visible() -> Result<CursorVisibilityGuard, String> {
+    use std::mem::size_of;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CURSOR_SHOWING, CURSORINFO, GetCursorInfo, ShowCursor,
+    };
+
+    let mut cursor = CURSORINFO {
+        cbSize: size_of::<CURSORINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetCursorInfo(&mut cursor) } == 0 {
+        return Err(format!(
+            "No se pudo consultar la visibilidad del cursor: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if cursor.flags & CURSOR_SHOWING != 0 {
+        return Ok(CursorVisibilityGuard { increments: 0 });
+    }
+
+    let mut increments = 0;
+    while increments < 32 {
+        let display_count = unsafe { ShowCursor(1) };
+        increments += 1;
+        if display_count >= 0 {
+            return Ok(CursorVisibilityGuard { increments });
+        }
+    }
+    restore_cursor_visibility(increments);
+    Err("Windows no permitió hacer visible el cursor del sistema.".to_owned())
+}
+
+pub(super) fn restore_cursor_visibility(increments: u32) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::ShowCursor;
+
+    for _ in 0..increments {
+        unsafe {
+            ShowCursor(0);
+        }
+    }
 }
 
 fn move_pointer(x: f64, y: f64) -> Result<PointerPosition, String> {

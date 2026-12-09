@@ -1866,6 +1866,10 @@ async fn send_screen_jpeg(
     #[cfg(target_os = "windows")]
     let mut input_sequence = 0_u64;
     #[cfg(target_os = "windows")]
+    let mut cursor_mode = remote_input_windows::CursorMode::Smooth;
+    #[cfg(target_os = "windows")]
+    let mut _cursor_visibility_guard: Option<remote_input_windows::CursorVisibilityGuard> = None;
+    #[cfg(target_os = "windows")]
     let mut pressed_keys = HashSet::new();
     #[cfg(target_os = "windows")]
     let mut pressed_buttons = HashSet::new();
@@ -1927,15 +1931,22 @@ async fn send_screen_jpeg(
                                         Ok((sequence, input)) => {
                                             input_sequence = sequence;
                                             match input {
-                                                remote_input_windows::RemoteInputCommand::Enable => {
+                                                remote_input_windows::RemoteInputCommand::Enable { cursor_mode: requested_cursor_mode } => {
                                                     if !control_authorized.load(Ordering::Acquire) {
                                                         remote_control_enabled.store(false, Ordering::Release);
+                                                        release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                                                        _cursor_visibility_guard = None;
+                                                        cursor_mode = remote_input_windows::CursorMode::Smooth;
                                                         send_remote_input_status(&channel, session_id, "denied", Some("control-not-authorized")).await;
                                                         progress.record(
                                                             "remote-input",
                                                             "error",
                                                             "Windows rechazó el control remoto porque la sesión no está autorizada.",
-                                                            json!({ "authorized": false, "inputMethod": "SendInput" }),
+                                                            json!({
+                                                                "authorized": false,
+                                                                "inputMethod": "SendInput",
+                                                                "cursorMode": requested_cursor_mode.as_str()
+                                                            }),
                                                         );
                                                         flush_agent_progress(
                                                             &channel,
@@ -1946,16 +1957,47 @@ async fn send_screen_jpeg(
                                                         .await;
                                                         continue;
                                                     }
+                                                    if cursor_mode != requested_cursor_mode {
+                                                        _cursor_visibility_guard = None;
+                                                        cursor_mode = requested_cursor_mode;
+                                                        if cursor_mode == remote_input_windows::CursorMode::Native {
+                                                            match remote_input_windows::ensure_cursor_visible() {
+                                                                Ok(guard) => _cursor_visibility_guard = Some(guard),
+                                                                Err(error) => {
+                                                                    progress.record(
+                                                                        "remote-pointer",
+                                                                        "warning",
+                                                                        &format!("No se pudo hacer visible el cursor nativo de Windows: {error}"),
+                                                                        json!({
+                                                                            "cursorMode": cursor_mode.as_str(),
+                                                                            "cursorVisibility": "failed"
+                                                                        }),
+                                                                    );
+                                                                    flush_agent_progress(
+                                                                        &channel,
+                                                                        &progress,
+                                                                        &mut last_progress_sequence,
+                                                                        session_id,
+                                                                    )
+                                                                    .await;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
                                                     send_remote_input_status(&channel, session_id, "requesting", None).await;
                                                     remote_control_enabled.store(true, Ordering::Release);
                                                     send_remote_input_status(&channel, session_id, "ready", None).await;
                                                     progress.record(
                                                         "remote-input",
                                                         "completed",
-                                                        "Control remoto de Windows habilitado; autorización confirmada y entrada mediante SendInput.",
+                                                        &format!(
+                                                            "Control remoto de Windows habilitado en modo {} mediante SendInput.",
+                                                            cursor_mode.as_str()
+                                                        ),
                                                         json!({
                                                             "authorized": true,
                                                             "inputMethod": "SendInput",
+                                                            "cursorMode": cursor_mode.as_str(),
                                                             "cursorCapture": "GetCursorInfo/DrawIconEx",
                                                             "cursorPosition": "GetPhysicalCursorPos"
                                                         }),
@@ -1979,6 +2021,7 @@ async fn send_screen_jpeg(
                                                                 "screenWidth": position.screen_width,
                                                                 "screenHeight": position.screen_height,
                                                                 "inputMethod": "SendInput",
+                                                                "cursorMode": cursor_mode.as_str(),
                                                                 "appliedAtUnixMs": SystemTime::now()
                                                                     .duration_since(UNIX_EPOCH)
                                                                     .unwrap_or_default()
@@ -2015,6 +2058,8 @@ async fn send_screen_jpeg(
                                                 remote_input_windows::RemoteInputCommand::Disable => {
                                                     remote_control_enabled.store(false, Ordering::Release);
                                                     release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                                                    _cursor_visibility_guard = None;
+                                                    cursor_mode = remote_input_windows::CursorMode::Smooth;
                                                     send_remote_input_status(&channel, session_id, "disabled", None).await;
                                                     progress.record(
                                                         "remote-input",
@@ -2075,7 +2120,9 @@ async fn send_screen_jpeg(
                                                                 _ => Ok(())
                                                             }
                                                         }
-                                                        remote_input_windows::RemoteInputCommand::Enable
+                                                        remote_input_windows::RemoteInputCommand::Enable {
+                                                            cursor_mode: _,
+                                                        }
                                                         | remote_input_windows::RemoteInputCommand::Disable => unreachable!(),
                                                     };
                                                     if let Err(error) = result {
@@ -2155,6 +2202,8 @@ async fn send_screen_jpeg(
                 {
                     remote_control_enabled.store(false, Ordering::Release);
                     release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                    _cursor_visibility_guard = None;
+                    cursor_mode = remote_input_windows::CursorMode::Smooth;
                     send_remote_input_status(&channel, session_id, "disabled", Some("control-access-expired")).await;
                 }
                 let jpeg = match capture
@@ -2333,6 +2382,7 @@ async fn send_screen_jpeg(
     {
         remote_control_enabled.store(false, Ordering::Release);
         release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+        _cursor_visibility_guard = None;
         if let Some(stop_tx) = audio_stop_tx.take() {
             let _ = stop_tx.send(());
         }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RemoteSession } from '../types'
 import { getRemotePointerPosition, useRemoteConnection } from '../services/useRemoteConnection'
-import type { AgentProgressEvent } from '../services/useRemoteConnection'
+import type { AgentProgressEvent, RemoteCursorMode } from '../services/useRemoteConnection'
 import { Icon } from '../components/Icon'
 
 type ConnectionStepStatus = 'done' | 'active' | 'pending' | 'warning' | 'error'
@@ -76,8 +76,11 @@ export function SessionPage({
   const [audioPlaybackBlocked, setAudioPlaybackBlocked] = useState(false)
   const [frameDimensions, setFrameDimensions] = useState({ width: 0, height: 0 })
   const [stageDimensions, setStageDimensions] = useState({ width: 0, height: 0 })
+  const [remoteCursorMode, setRemoteCursorMode] = useState<RemoteCursorMode>('smooth')
   const remote = useRemoteConnection(session, onError)
   const markVideoFramePresented = remote.markVideoFramePresented
+  const isWindowsAgent = session.device.operatingSystem === 'Windows'
+  const cursorModeLabel = remoteCursorMode === 'native' ? 'nativo' : 'fluido'
 
   useEffect(() => {
     const stage = stageRef.current
@@ -422,8 +425,8 @@ export function SessionPage({
         : remote.inputStatus === 'ready'
           ? remote.pointerDiagnostics.appliedX !== null &&
             remote.pointerDiagnostics.appliedY !== null
-            ? `Control activo; el agente confirmó el puntero ${remote.pointerDiagnostics.appliedX.toFixed(3)}, ${remote.pointerDiagnostics.appliedY.toFixed(3)} por ${remote.pointerDiagnostics.inputMethod ?? 'la API del sistema'}.`
-            : 'Control activo; esperando que el agente confirme una posición del cursor.'
+            ? `Control activo${isWindowsAgent ? ` en modo de cursor ${cursorModeLabel}` : ''}; el agente confirmó el puntero ${remote.pointerDiagnostics.appliedX.toFixed(3)}, ${remote.pointerDiagnostics.appliedY.toFixed(3)} por ${remote.pointerDiagnostics.inputMethod ?? 'la API del sistema'}.`
+            : `Control activo${isWindowsAgent ? ` en modo de cursor ${cursorModeLabel}` : ''}; esperando que el agente confirme una posición del cursor.`
           : remote.inputStatus === 'requesting'
             ? 'Solicitando control al agente remoto.'
             : remote.inputStatus === 'denied'
@@ -504,6 +507,7 @@ export function SessionPage({
   const pointerPosition =
     session.device.operatingSystem === 'Windows' &&
     remote.inputStatus === 'ready' &&
+    remoteCursorMode === 'smooth' &&
     remote.captureDiagnostics?.cursorVisible !== true &&
     remote.pointerDiagnostics.appliedX !== null &&
     remote.pointerDiagnostics.appliedY !== null &&
@@ -557,7 +561,7 @@ export function SessionPage({
       `Estado: ${remote.captureStatus}; PipeWire: ${remote.captureDiagnostics?.streamState ?? 'No informado'}; FPS: ${remote.captureDiagnostics?.framesPerSecond.toFixed(1) ?? 'No informado'}; cursor integrado: ${captureBooleanLabel(remote.captureDiagnostics?.cursorVisible)}; error del cursor: ${remote.captureDiagnostics?.cursorError ?? 'No informado'}; último error: ${remote.captureDiagnostics?.lastError ?? 'No informado'}`,
       '',
       '## Diagnóstico de control remoto',
-      `Permiso visor: ${remote.canControl ? 'habilitado' : 'solo visualización'}; estado: ${remote.inputStatus}; canal de puntero: ${remote.pointerDiagnostics.channelState}; última posición solicitada: ${remote.pointerDiagnostics.requestedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.requestedY?.toFixed(3) ?? '—'}; posición confirmada por Windows: ${remote.pointerDiagnostics.appliedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.appliedY?.toFixed(3) ?? '—'}; pantalla: ${remote.pointerDiagnostics.screenWidth ?? '—'} × ${remote.pointerDiagnostics.screenHeight ?? '—'}; método: ${remote.pointerDiagnostics.inputMethod ?? 'No informado'}; confirmación: ${remote.pointerDiagnostics.confirmationMs === null ? '—' : `${remote.pointerDiagnostics.confirmationMs.toFixed(1)} ms`}; aplicación: ${remote.pointerDiagnostics.applyMs === null ? '—' : `${remote.pointerDiagnostics.applyMs.toFixed(1)} ms`}; último error: ${remote.pointerDiagnostics.error ?? 'No informado'}`
+      `Permiso visor: ${remote.canControl ? 'habilitado' : 'solo visualización'}; estado: ${remote.inputStatus}; ${isWindowsAgent ? `modo de cursor: ${cursorModeLabel}; ` : ''}canal de puntero: ${remote.pointerDiagnostics.channelState}; última posición solicitada: ${remote.pointerDiagnostics.requestedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.requestedY?.toFixed(3) ?? '—'}; posición confirmada por Windows: ${remote.pointerDiagnostics.appliedX?.toFixed(3) ?? '—'}, ${remote.pointerDiagnostics.appliedY?.toFixed(3) ?? '—'}; pantalla: ${remote.pointerDiagnostics.screenWidth ?? '—'} × ${remote.pointerDiagnostics.screenHeight ?? '—'}; método: ${remote.pointerDiagnostics.inputMethod ?? 'No informado'}; confirmación: ${remote.pointerDiagnostics.confirmationMs === null ? '—' : `${remote.pointerDiagnostics.confirmationMs.toFixed(1)} ms`}; aplicación: ${remote.pointerDiagnostics.applyMs === null ? '—' : `${remote.pointerDiagnostics.applyMs.toFixed(1)} ms`}; último error: ${remote.pointerDiagnostics.error ?? 'No informado'}`
     ].join('\n')
     try {
       if (!navigator.clipboard?.writeText) {
@@ -769,10 +773,32 @@ export function SessionPage({
           </button>
         </div>
         <div className="toolbar-group toolbar-center">
+          {isWindowsAgent && (
+            <label className="toolbar-control toolbar-quality">
+              <span>Cursor</span>
+              <select
+                aria-label="Modo del cursor remoto"
+                className="toolbar-select"
+                value={remoteCursorMode}
+                disabled={remote.inputStatus === 'ready' || remote.inputStatus === 'requesting'}
+                onChange={(event) => {
+                  if (
+                    event.currentTarget.value === 'smooth' ||
+                    event.currentTarget.value === 'native'
+                  ) {
+                    setRemoteCursorMode(event.currentTarget.value)
+                  }
+                }}
+              >
+                <option value="smooth">Fluido</option>
+                <option value="native">Nativo</option>
+              </select>
+            </label>
+          )}
           <button
             className={`toolbar-control ${remote.inputStatus === 'ready' ? 'active' : ''}`}
             disabled={!remote.canControl}
-            onClick={remote.toggleControl}
+            onClick={() => remote.toggleControl(remoteCursorMode)}
           >
             <Icon name="keyboard" size={17} />
             <span>
@@ -1083,6 +1109,15 @@ export function SessionPage({
                   <dt>Canal del puntero</dt>
                   <dd>{remote.pointerDiagnostics.channelState}</dd>
                 </div>
+                {isWindowsAgent && (
+                  <div>
+                    <dt>Modo de cursor</dt>
+                    <dd>
+                      {remote.inputStatus === 'ready' ? 'Activo' : 'Seleccionado'} ·{' '}
+                      {cursorModeLabel}
+                    </dd>
+                  </div>
+                )}
                 <div>
                   <dt>Última posición del puntero</dt>
                   <dd>
