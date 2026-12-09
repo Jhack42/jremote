@@ -1,0 +1,409 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+use serde_json::Value;
+use tracing::{info, warn};
+use webrtc::data_channel::{DataChannel, DataChannelEvent};
+
+#[derive(Debug, PartialEq)]
+pub(super) enum RemoteInputCommand {
+    Enable,
+    Disable,
+    PointerButton { button: i32, pressed: bool },
+    PointerScroll { dx: f64, dy: f64 },
+    KeyboardKey { code: String, pressed: bool },
+}
+
+pub(super) fn parse_message(
+    payload: &[u8],
+    last_sequence: u64,
+) -> Result<(u64, RemoteInputCommand), &'static str> {
+    if payload.len() > 4096 {
+        return Err("message-too-large");
+    }
+    let message: Value = serde_json::from_slice(payload).map_err(|_| "invalid-json")?;
+    if message.get("type").and_then(Value::as_str) != Some("remote-input")
+        || message.get("v").and_then(Value::as_u64) != Some(1)
+    {
+        return Err("unsupported-protocol");
+    }
+    let sequence = message
+        .get("seq")
+        .and_then(Value::as_u64)
+        .filter(|sequence| *sequence > last_sequence)
+        .ok_or("invalid-sequence")?;
+    let command = match message.get("action").and_then(Value::as_str) {
+        Some("enable") => RemoteInputCommand::Enable,
+        Some("disable") => RemoteInputCommand::Disable,
+        Some("pointer-button") => {
+            let button = message
+                .get("button")
+                .and_then(Value::as_i64)
+                .filter(|button| (0..=2).contains(button))
+                .ok_or("invalid-button")? as i32;
+            let pressed = message
+                .get("pressed")
+                .and_then(Value::as_bool)
+                .ok_or("invalid-button-state")?;
+            RemoteInputCommand::PointerButton { button, pressed }
+        }
+        Some("pointer-scroll") => {
+            let dx = message
+                .get("dx")
+                .and_then(Value::as_f64)
+                .ok_or("invalid-scroll")?;
+            let dy = message
+                .get("dy")
+                .and_then(Value::as_f64)
+                .ok_or("invalid-scroll")?;
+            if !dx.is_finite() || !dy.is_finite() || dx.abs() > 1200.0 || dy.abs() > 1200.0 {
+                return Err("invalid-scroll");
+            }
+            RemoteInputCommand::PointerScroll { dx, dy }
+        }
+        Some("keyboard-key") => {
+            let code = message
+                .get("code")
+                .and_then(Value::as_str)
+                .filter(|code| code.len() <= 32)
+                .ok_or("invalid-key")?;
+            if virtual_key(code).is_none() {
+                return Err("unsupported-key");
+            }
+            let pressed = message
+                .get("pressed")
+                .and_then(Value::as_bool)
+                .ok_or("invalid-key-state")?;
+            RemoteInputCommand::KeyboardKey {
+                code: code.to_owned(),
+                pressed,
+            }
+        }
+        _ => return Err("unsupported-action"),
+    };
+    Ok((sequence, command))
+}
+
+pub(super) async fn receive_pointer_channel(
+    channel: Arc<dyn DataChannel>,
+    control_authorized: Arc<AtomicBool>,
+    control_enabled: Arc<AtomicBool>,
+    session_id: String,
+) {
+    let mut last_sequence = 0;
+    loop {
+        match channel.poll().await {
+            Some(DataChannelEvent::OnOpen) => {
+                info!(
+                    session_id,
+                    "Canal de puntero remoto de baja latencia abierto."
+                );
+            }
+            Some(DataChannelEvent::OnClose) | None => {
+                info!(session_id, "Canal de puntero remoto cerrado.");
+                break;
+            }
+            Some(DataChannelEvent::OnError) => {
+                warn!(session_id, "El canal de puntero remoto informó un error.");
+                break;
+            }
+            Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
+                if message.data.len() > 512 {
+                    warn!(
+                        session_id,
+                        "Se rechazó un mensaje de puntero demasiado grande."
+                    );
+                    continue;
+                }
+                let parsed = (|| {
+                    let value: Value =
+                        serde_json::from_slice(&message.data).map_err(|_| "invalid-json")?;
+                    if value.get("type").and_then(Value::as_str) != Some("remote-pointer")
+                        || value.get("v").and_then(Value::as_u64) != Some(1)
+                    {
+                        return Err("unsupported-protocol");
+                    }
+                    let sequence = value
+                        .get("seq")
+                        .and_then(Value::as_u64)
+                        .filter(|sequence| *sequence > last_sequence)
+                        .ok_or("invalid-sequence")?;
+                    let x = value
+                        .get("x")
+                        .and_then(Value::as_f64)
+                        .ok_or("invalid-coordinate")?;
+                    let y = value
+                        .get("y")
+                        .and_then(Value::as_f64)
+                        .ok_or("invalid-coordinate")?;
+                    if !x.is_finite()
+                        || !y.is_finite()
+                        || !(0.0..=1.0).contains(&x)
+                        || !(0.0..=1.0).contains(&y)
+                    {
+                        return Err("invalid-pointer");
+                    }
+                    Ok((sequence, x, y))
+                })();
+                match parsed {
+                    Ok((sequence, x, y)) => {
+                        last_sequence = sequence;
+                        if control_authorized.load(Ordering::Acquire)
+                            && control_enabled.load(Ordering::Acquire)
+                            && let Err(error) = move_pointer(x, y)
+                        {
+                            warn!(session_id, reason = %error, "No se pudo mover el puntero remoto.");
+                        }
+                    }
+                    Err(reason) => {
+                        warn!(
+                            session_id,
+                            reason, "Se rechazó una posición de puntero no válida."
+                        );
+                    }
+                }
+            }
+            Some(DataChannelEvent::OnMessage(_)) => {}
+            _ => {}
+        }
+    }
+}
+
+pub(super) fn set_key(code: &str, pressed: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    };
+
+    let key = virtual_key(code).ok_or_else(|| format!("Tecla no compatible: {code}"))?;
+    let input = INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: key,
+                dwFlags: if pressed { 0 } else { KEYEVENTF_KEYUP },
+                ..Default::default()
+            },
+        },
+    };
+    send_input(&input)
+}
+
+pub(super) fn set_button(button: i32, pressed: bool) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+        MOUSEINPUT,
+    };
+
+    let flags = match (button, pressed) {
+        (0, true) => MOUSEEVENTF_LEFTDOWN,
+        (0, false) => MOUSEEVENTF_LEFTUP,
+        (1, true) => MOUSEEVENTF_MIDDLEDOWN,
+        (1, false) => MOUSEEVENTF_MIDDLEUP,
+        (2, true) => MOUSEEVENTF_RIGHTDOWN,
+        (2, false) => MOUSEEVENTF_RIGHTUP,
+        _ => return Err(format!("Botón del puntero fuera de rango: {button}")),
+    };
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dwFlags: flags,
+                ..Default::default()
+            },
+        },
+    };
+    send_input(&input)
+}
+
+pub(super) fn scroll(dx: f64, dy: f64) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+    };
+
+    let mut inputs = Vec::new();
+    for (delta, flag) in [(dy, MOUSEEVENTF_WHEEL), (dx, MOUSEEVENTF_HWHEEL)] {
+        let wheel_delta = (delta * 1.2).round() as i32;
+        if wheel_delta != 0 {
+            inputs.push(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        mouseData: wheel_delta as u32,
+                        dwFlags: flag,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+    }
+    if inputs.is_empty() {
+        return Ok(());
+    }
+    send_inputs(&inputs)
+}
+
+fn move_pointer(x: f64, y: f64) -> Result<(), String> {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{
+            INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEINPUT,
+        },
+        WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN},
+    };
+
+    let width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if width <= 0 || height <= 0 {
+        return Err("No se pudieron consultar las dimensiones de pantalla.".to_owned());
+    }
+    let input = INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx: (x * 65_535.0).round() as i32,
+                dy: (y * 65_535.0).round() as i32,
+                dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                ..Default::default()
+            },
+        },
+    };
+    send_input(&input)
+}
+
+fn send_input(
+    input: &windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT,
+) -> Result<(), String> {
+    send_inputs(std::slice::from_ref(input))
+}
+
+fn send_inputs(
+    inputs: &[windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT],
+) -> Result<(), String> {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SendInput;
+
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<windows_sys::Win32::UI::Input::KeyboardAndMouse::INPUT>() as i32,
+        )
+    };
+    if sent == inputs.len() as u32 {
+        Ok(())
+    } else {
+        Err(format!(
+            "SendInput solo aceptó {sent} de {} eventos: {}",
+            inputs.len(),
+            std::io::Error::last_os_error()
+        ))
+    }
+}
+
+fn virtual_key(code: &str) -> Option<u16> {
+    let key = match code {
+        "Escape" => 0x1b,
+        "Backspace" => 0x08,
+        "Tab" => 0x09,
+        "Enter" | "NumpadEnter" => 0x0d,
+        "ControlLeft" | "ControlRight" => 0x11,
+        "ShiftLeft" | "ShiftRight" => 0x10,
+        "AltLeft" | "AltRight" => 0x12,
+        "MetaLeft" => 0x5b,
+        "MetaRight" => 0x5c,
+        "Space" => 0x20,
+        "CapsLock" => 0x14,
+        "NumLock" => 0x90,
+        "ScrollLock" => 0x91,
+        "ArrowLeft" => 0x25,
+        "ArrowUp" => 0x26,
+        "ArrowRight" => 0x27,
+        "ArrowDown" => 0x28,
+        "Home" => 0x24,
+        "End" => 0x23,
+        "PageUp" => 0x21,
+        "PageDown" => 0x22,
+        "Insert" => 0x2d,
+        "Delete" => 0x2e,
+        "NumpadMultiply" => 0x6a,
+        "NumpadAdd" => 0x6b,
+        "NumpadSubtract" => 0x6d,
+        "NumpadDecimal" => 0x6e,
+        "NumpadDivide" => 0x6f,
+        "Numpad0" => 0x60,
+        "Numpad1" => 0x61,
+        "Numpad2" => 0x62,
+        "Numpad3" => 0x63,
+        "Numpad4" => 0x64,
+        "Numpad5" => 0x65,
+        "Numpad6" => 0x66,
+        "Numpad7" => 0x67,
+        "Numpad8" => 0x68,
+        "Numpad9" => 0x69,
+        "Minus" => 0xbd,
+        "Equal" => 0xbb,
+        "BracketLeft" => 0xdb,
+        "BracketRight" => 0xdd,
+        "Backslash" | "IntlBackslash" => 0xdc,
+        "Semicolon" => 0xba,
+        "Quote" => 0xde,
+        "Backquote" => 0xc0,
+        "Comma" => 0xbc,
+        "Period" => 0xbe,
+        "Slash" => 0xbf,
+        _ => {
+            if let Some(letter) = code.strip_prefix("Key").filter(|value| value.len() == 1) {
+                let byte = letter.as_bytes()[0];
+                if byte.is_ascii_uppercase() {
+                    return Some(u16::from(byte));
+                }
+            }
+            if let Some(digit) = code.strip_prefix("Digit").filter(|value| value.len() == 1) {
+                let byte = digit.as_bytes()[0];
+                if byte.is_ascii_digit() {
+                    return Some(u16::from(byte));
+                }
+            }
+            if let Some(number) = code
+                .strip_prefix('F')
+                .and_then(|value| value.parse::<u16>().ok())
+                && (1..=24).contains(&number)
+            {
+                return Some(0x6f + number);
+            }
+            return None;
+        }
+    };
+    Some(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_only_versioned_and_bounded_remote_input_commands() {
+        let payload = br#"{"type":"remote-input","v":1,"seq":1,"action":"keyboard-key","code":"KeyA","pressed":true}"#;
+        assert_eq!(
+            parse_message(payload, 0),
+            Ok((
+                1,
+                RemoteInputCommand::KeyboardKey {
+                    code: "KeyA".to_owned(),
+                    pressed: true
+                }
+            ))
+        );
+        assert_eq!(parse_message(payload, 1), Err("invalid-sequence"));
+    }
+
+    #[test]
+    fn rejects_unsupported_keys_and_out_of_range_scroll() {
+        let unsupported = br#"{"type":"remote-input","v":1,"seq":1,"action":"keyboard-key","code":"KeyUnknown","pressed":true}"#;
+        let scroll =
+            br#"{"type":"remote-input","v":1,"seq":1,"action":"pointer-scroll","dx":1201,"dy":0}"#;
+        assert_eq!(parse_message(unsupported, 0), Err("unsupported-key"));
+        assert_eq!(parse_message(scroll, 0), Err("invalid-scroll"));
+    }
+}

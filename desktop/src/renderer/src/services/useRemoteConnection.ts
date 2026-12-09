@@ -464,7 +464,7 @@ export function useRemoteConnection(
     (session.permission === 'OWNER' ||
       session.permission === 'CONTROL' ||
       session.permission === 'ADMIN') &&
-    session.device.operatingSystem === 'Linux'
+    (session.device.operatingSystem === 'Linux' || session.device.operatingSystem === 'Windows')
 
   useEffect(() => {
     let active = true
@@ -1012,7 +1012,7 @@ export function useRemoteConnection(
       onError(
         session.permission === 'VIEW'
           ? 'Tu permiso solo permite visualizar el equipo remoto.'
-          : 'El control remoto está disponible actualmente solo para agentes Linux.'
+          : 'El control remoto está disponible actualmente para agentes Linux y Windows.'
       )
       return
     }

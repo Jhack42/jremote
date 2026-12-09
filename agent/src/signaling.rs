@@ -111,6 +111,8 @@ use zeroize::Zeroizing;
 
 #[cfg(target_os = "linux")]
 use crate::remote_input;
+#[cfg(target_os = "windows")]
+use crate::remote_input_windows;
 use crate::{
     api::{ApiClient, ApiError},
     capture::CaptureManager,
@@ -876,10 +878,12 @@ async fn create_peer(
         session_id: session_id.to_owned(),
         outbound,
         video_session: OnceLock::new(),
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         audio_session: OnceLock::new(),
         #[cfg(target_os = "linux")]
         remote_input_hub: Arc::new(remote_input::RemoteInputHub::new()),
+        #[cfg(target_os = "windows")]
+        remote_control_enabled: Arc::new(AtomicBool::new(false)),
         audio_bitrate_bps,
         control_authorized,
         progress,
@@ -946,7 +950,7 @@ async fn create_peer(
                 "No se pudo registrar la pista H.264 de la sesión.".to_owned(),
             )
         })?;
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let ssrc = audio_ssrc(session_id);
         let codec = RTCRtpCodec {
@@ -1029,10 +1033,12 @@ struct SessionPeerHandler {
     outbound: OutboundSender,
     progress: AgentProgress,
     video_session: OnceLock<VideoSession>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     audio_session: OnceLock<AudioSession>,
     #[cfg(target_os = "linux")]
     remote_input_hub: Arc<remote_input::RemoteInputHub>,
+    #[cfg(target_os = "windows")]
+    remote_control_enabled: Arc<AtomicBool>,
     audio_bitrate_bps: u32,
     control_authorized: Arc<AtomicBool>,
 }
@@ -1045,7 +1051,7 @@ struct VideoSession {
     target_bitrate: Arc<AtomicU64>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[derive(Clone)]
 struct AudioSession {
     track: Arc<TrackLocalStaticSample>,
@@ -1106,7 +1112,7 @@ fn video_ssrc(session_id: &str) -> SSRC {
     (hasher.finish() as u32).max(1)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn audio_ssrc(session_id: &str) -> SSRC {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     session_id.hash(&mut hasher);
@@ -1251,6 +1257,19 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             ));
             return;
         }
+        #[cfg(target_os = "windows")]
+        if channel_label == "jremote-pointer-v1" {
+            let control_authorized = Arc::clone(&self.control_authorized);
+            let control_enabled = Arc::clone(&self.remote_control_enabled);
+            let session_id = self.session_id.clone();
+            tokio::spawn(remote_input_windows::receive_pointer_channel(
+                channel,
+                control_authorized,
+                control_enabled,
+                session_id,
+            ));
+            return;
+        }
         if channel_label != "jremote-screen-v1" {
             warn!(
                 session_id = %self.session_id,
@@ -1264,12 +1283,14 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
         let progress = self.progress.clone();
         let video_session = self.video_session.get().cloned();
         let control_authorized = Arc::clone(&self.control_authorized);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         let audio_session = self.audio_session.get().cloned();
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         let audio_bitrate_bps = self.audio_bitrate_bps;
         #[cfg(target_os = "linux")]
         let remote_input_hub = Arc::clone(&self.remote_input_hub);
+        #[cfg(target_os = "windows")]
+        let remote_control_enabled = Arc::clone(&self.remote_control_enabled);
         info!(session_id, "Canal de datos recibido desde el visor.");
         tokio::spawn(async move {
             #[cfg(target_os = "linux")]
@@ -1291,6 +1312,25 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             };
             #[cfg(target_os = "linux")]
             let mut audio_stop_tx = Some(audio_stop_tx);
+            #[cfg(target_os = "windows")]
+            let (mut audio_stop_tx, audio_task) = {
+                let (stop_tx, stop_rx) = oneshot::channel();
+                let audio_session_id = session_id.clone();
+                let audio_task = tokio::spawn(async move {
+                    if let Some(audio_session) = audio_session {
+                        windows_audio::send_system_audio(
+                            audio_session.track,
+                            audio_session.sender,
+                            audio_session.ssrc,
+                            audio_bitrate_bps,
+                            audio_session_id,
+                            stop_rx,
+                        )
+                        .await;
+                    }
+                });
+                (Some(stop_tx), audio_task)
+            };
             if let Err(error) = send_screen(
                 Arc::clone(&channel),
                 &session_id,
@@ -1299,7 +1339,11 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
                 progress,
                 #[cfg(target_os = "linux")]
                 remote_input_hub,
+                #[cfg(target_os = "windows")]
+                remote_control_enabled,
                 #[cfg(target_os = "linux")]
+                &mut audio_stop_tx,
+                #[cfg(target_os = "windows")]
                 &mut audio_stop_tx,
             )
             .await
@@ -1334,6 +1378,15 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
                 }
                 if let Err(error) = audio_task.await {
                     warn!(session_id, reason = %error, "Falló la tarea de audio del sistema.");
+                }
+            }
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(stop_tx) = audio_stop_tx.take() {
+                    let _ = stop_tx.send(());
+                }
+                if let Err(error) = audio_task.await {
+                    warn!(session_id, reason = %error, "Falló la tarea WASAPI de audio del sistema.");
                 }
             }
         });
@@ -1503,6 +1556,8 @@ async fn send_screen(
     progress: AgentProgress,
     #[cfg(target_os = "linux")] remote_input_hub: Arc<remote_input::RemoteInputHub>,
     #[cfg(target_os = "linux")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
+    #[cfg(target_os = "windows")] remote_control_enabled: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
 ) -> std::result::Result<(), String> {
     let label = channel.label().await.map_err(|error| error.to_string())?;
     info!(session_id, channel_label = %label, "Validando canal de datos de pantalla.");
@@ -1553,7 +1608,7 @@ async fn send_screen(
                 .await;
             announce_access_capabilities(&channel, session_id, "unavailable", Some(&error), None)
                 .await;
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(stop_tx) = audio_stop_tx.take() {
                 let _ = stop_tx.send(());
             }
@@ -1611,6 +1666,7 @@ async fn send_screen(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = video_session;
+        #[cfg(not(target_os = "windows"))]
         let _ = control_authorized;
         send_screen_jpeg(
             channel,
@@ -1618,6 +1674,12 @@ async fn send_screen(
             capture,
             progress,
             last_progress_sequence,
+            #[cfg(target_os = "windows")]
+            control_authorized,
+            #[cfg(target_os = "windows")]
+            remote_control_enabled,
+            #[cfg(target_os = "windows")]
+            audio_stop_tx,
         )
         .await
     }
@@ -1783,6 +1845,9 @@ async fn send_screen_jpeg(
     mut capture: CaptureManager,
     progress: AgentProgress,
     mut last_progress_sequence: u64,
+    #[cfg(target_os = "windows")] control_authorized: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")] remote_control_enabled: Arc<AtomicBool>,
+    #[cfg(target_os = "windows")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
 ) -> std::result::Result<(), String> {
     let mut settings = JpegVideoSettings::default();
     let mut ticker = interval(Duration::from_secs_f64(1.0 / f64::from(settings.fps)));
@@ -1793,6 +1858,12 @@ async fn send_screen_jpeg(
     let mut frame_id = 0_u32;
     let mut consecutive_capture_errors = 0_u8;
     let mut reported_first_capture_frame = false;
+    #[cfg(target_os = "windows")]
+    let mut input_sequence = 0_u64;
+    #[cfg(target_os = "windows")]
+    let mut pressed_keys = HashSet::new();
+    #[cfg(target_os = "windows")]
+    let mut pressed_buttons = HashSet::new();
     progress.record(
         "screen-capture",
         "active",
@@ -1842,6 +1913,93 @@ async fn send_screen_jpeg(
                     Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
                         match serde_json::from_slice::<Value>(&message.data) {
                             Ok(command) => {
+                                #[cfg(target_os = "windows")]
+                                if command.get("type").and_then(Value::as_str) == Some("remote-input") {
+                                    match remote_input_windows::parse_message(
+                                        &message.data,
+                                        input_sequence,
+                                    ) {
+                                        Ok((sequence, input)) => {
+                                            input_sequence = sequence;
+                                            match input {
+                                                remote_input_windows::RemoteInputCommand::Enable => {
+                                                    if !control_authorized.load(Ordering::Acquire) {
+                                                        remote_control_enabled.store(false, Ordering::Release);
+                                                        send_remote_input_status(&channel, session_id, "denied", Some("control-not-authorized")).await;
+                                                        continue;
+                                                    }
+                                                    send_remote_input_status(&channel, session_id, "requesting", None).await;
+                                                    remote_control_enabled.store(true, Ordering::Release);
+                                                    send_remote_input_status(&channel, session_id, "ready", None).await;
+                                                }
+                                                remote_input_windows::RemoteInputCommand::Disable => {
+                                                    remote_control_enabled.store(false, Ordering::Release);
+                                                    release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                                                    send_remote_input_status(&channel, session_id, "disabled", None).await;
+                                                }
+                                                input if control_authorized.load(Ordering::Acquire)
+                                                    && remote_control_enabled.load(Ordering::Acquire) =>
+                                                {
+                                                    let result = match input {
+                                                        remote_input_windows::RemoteInputCommand::PointerButton { button, pressed } => {
+                                                            match (pressed, pressed_buttons.contains(&button)) {
+                                                                (true, false) => {
+                                                                    let result = remote_input_windows::set_button(button, true);
+                                                                    if result.is_ok() {
+                                                                        pressed_buttons.insert(button);
+                                                                    }
+                                                                    result
+                                                                }
+                                                                (false, true) => {
+                                                                    let result = remote_input_windows::set_button(button, false);
+                                                                    if result.is_ok() {
+                                                                        pressed_buttons.remove(&button);
+                                                                    }
+                                                                    result
+                                                                }
+                                                                _ => Ok(())
+                                                            }
+                                                        }
+                                                        remote_input_windows::RemoteInputCommand::PointerScroll { dx, dy } => {
+                                                            remote_input_windows::scroll(dx, dy)
+                                                        }
+                                                        remote_input_windows::RemoteInputCommand::KeyboardKey { code, pressed } => {
+                                                            match (pressed, pressed_keys.contains(&code)) {
+                                                                (true, false) => {
+                                                                    let result = remote_input_windows::set_key(&code, true);
+                                                                    if result.is_ok() {
+                                                                        pressed_keys.insert(code);
+                                                                    }
+                                                                    result
+                                                                }
+                                                                (false, true) => {
+                                                                    let result = remote_input_windows::set_key(&code, false);
+                                                                    if result.is_ok() {
+                                                                        pressed_keys.remove(&code);
+                                                                    }
+                                                                    result
+                                                                }
+                                                                _ => Ok(())
+                                                            }
+                                                        }
+                                                        remote_input_windows::RemoteInputCommand::Enable
+                                                        | remote_input_windows::RemoteInputCommand::Disable => unreachable!(),
+                                                    };
+                                                    if let Err(error) = result {
+                                                        warn!(session_id, reason = %error, "No se pudo aplicar un evento de control remoto en Windows.");
+                                                    }
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        Err(reason) => warn!(
+                                            session_id,
+                                            reason,
+                                            "Se rechazó un mensaje de control remoto de Windows no válido."
+                                        ),
+                                    }
+                                    continue;
+                                }
                                 let is_video_setting = matches!(
                                     command.get("type").and_then(Value::as_str),
                                     Some("video-settings" | "quality")
@@ -1898,6 +2056,14 @@ async fn send_screen_jpeg(
                 }
             }
             _ = ticker.tick(), if opened => {
+                #[cfg(target_os = "windows")]
+                if remote_control_enabled.load(Ordering::Acquire)
+                    && !control_authorized.load(Ordering::Acquire)
+                {
+                    remote_control_enabled.store(false, Ordering::Release);
+                    release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+                    send_remote_input_status(&channel, session_id, "disabled", Some("control-access-expired")).await;
+                }
                 let jpeg = match capture
                     .next_jpeg_with_settings(settings.width, settings.height, settings.quality)
                     .await
@@ -2003,8 +2169,49 @@ async fn send_screen_jpeg(
             }
         }
     };
+    #[cfg(target_os = "windows")]
+    {
+        remote_control_enabled.store(false, Ordering::Release);
+        release_remote_input(&mut pressed_keys, &mut pressed_buttons);
+        if let Some(stop_tx) = audio_stop_tx.take() {
+            let _ = stop_tx.send(());
+        }
+    }
     capture.shutdown().await;
     result
+}
+
+#[cfg(target_os = "windows")]
+async fn send_remote_input_status(
+    channel: &Arc<dyn DataChannel>,
+    session_id: &str,
+    state: &str,
+    detail: Option<&str>,
+) {
+    let mut payload = json!({
+        "type": "remote-input-status",
+        "state": state
+    });
+    if let Some(detail) = detail {
+        payload["detail"] = json!(detail);
+    }
+    if let Err(error) = channel.send_text(&payload.to_string()).await {
+        warn!(session_id, reason = %error, "No se pudo informar el estado del control remoto en Windows.");
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn release_remote_input(keys: &mut HashSet<String>, buttons: &mut HashSet<i32>) {
+    for key in keys.drain() {
+        if let Err(error) = remote_input_windows::set_key(&key, false) {
+            warn!(reason = %error, "No se pudo liberar una tecla remota de Windows.");
+        }
+    }
+    for button in buttons.drain() {
+        if let Err(error) = remote_input_windows::set_button(button, false) {
+            warn!(reason = %error, "No se pudo liberar un botón remoto de Windows.");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]

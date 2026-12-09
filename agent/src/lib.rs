@@ -13,12 +13,16 @@ pub mod lan;
 pub(crate) mod portal_access;
 #[cfg(target_os = "linux")]
 pub(crate) mod remote_input;
+#[cfg(target_os = "windows")]
+mod remote_input_windows;
 #[cfg(target_os = "linux")]
 mod session_state;
 pub mod signaling;
 pub mod system;
 #[cfg(target_os = "linux")]
 pub(crate) mod video;
+#[cfg(target_os = "windows")]
+mod windows_audio;
 
 use std::time::Duration;
 
