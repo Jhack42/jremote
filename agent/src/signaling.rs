@@ -98,7 +98,7 @@ use tokio_tungstenite::{
 };
 use tracing::{debug, info, warn};
 use webrtc::{
-    data_channel::{DataChannel, DataChannelEvent},
+    data_channel::{DataChannel, DataChannelEvent, RTCDataChannelState},
     media_stream::track_local::{TrackLocal, static_sample::TrackLocalStaticSample},
     peer_connection::{
         PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
@@ -1292,7 +1292,7 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             #[cfg(target_os = "linux")]
             let mut audio_stop_tx = Some(audio_stop_tx);
             if let Err(error) = send_screen(
-                channel,
+                Arc::clone(&channel),
                 &session_id,
                 video_session,
                 control_authorized,
@@ -1304,19 +1304,27 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
             )
             .await
             {
-                warn!(session_id, reason = %error, "No se pudo capturar o enviar la pantalla remota.");
-                let payload = json!({
-                    "type": "error",
-                    "sessionId": session_id,
-                    "message": error
-                })
-                .to_string();
-                if let Err(send_error) = queue_signal(&outbound, payload) {
-                    warn!(
+                if data_channel_is_closing(channel.as_ref()).await {
+                    info!(
                         session_id,
-                        reason = %send_error,
-                        "No se pudo notificar el error de captura al backend."
+                        reason = %error,
+                        "Se detuvo el envío de pantalla al cerrarse el canal remoto."
                     );
+                } else {
+                    warn!(session_id, reason = %error, "No se pudo capturar o enviar la pantalla remota.");
+                    let payload = json!({
+                        "type": "error",
+                        "sessionId": session_id,
+                        "message": error
+                    })
+                    .to_string();
+                    if let Err(send_error) = queue_signal(&outbound, payload) {
+                        warn!(
+                            session_id,
+                            reason = %send_error,
+                            "No se pudo notificar el error de captura al backend."
+                        );
+                    }
                 }
             }
             #[cfg(target_os = "linux")]
@@ -1615,6 +1623,13 @@ async fn send_screen(
     }
 }
 
+async fn data_channel_is_closing(channel: &dyn DataChannel) -> bool {
+    matches!(
+        channel.ready_state().await,
+        Ok(RTCDataChannelState::Closing | RTCDataChannelState::Closed)
+    )
+}
+
 async fn wait_for_screen_channel_open(
     channel: &Arc<dyn DataChannel>,
     session_id: &str,
@@ -1709,6 +1724,7 @@ async fn send_screen_jpeg(
 
     let result = loop {
         tokio::select! {
+            biased;
             _ = progress_ticker.tick() => {
                 flush_agent_progress(
                     &channel,
@@ -1971,6 +1987,10 @@ async fn send_screen_linux(
                         break Ok(());
                     }
                     Some(DataChannelEvent::OnError) => {
+                        if data_channel_is_closing(channel.as_ref()).await {
+                            info!(session_id, "Se cerró el canal WebRTC durante la finalización de la sesión.");
+                            break Ok(());
+                        }
                         break Err("El canal WebRTC de control informó un error.".to_owned());
                     }
                     Some(DataChannelEvent::OnMessage(message)) if message.is_string => {
@@ -2139,6 +2159,10 @@ async fn send_screen_linux(
                 }
             }
             Some(error) = encoder_error_rx.recv(), if encoder.is_some() => {
+                if data_channel_is_closing(channel.as_ref()).await {
+                    info!(session_id, reason = %error, "Se descartó el error de vídeo porque el canal ya se está cerrando.");
+                    break Ok(());
+                }
                 warn!(
                     session_id,
                     reason = %error,

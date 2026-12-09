@@ -1,10 +1,11 @@
 import { useState, type FormEvent } from 'react'
 import type { DeviceRegistration, DeviceRegistrationRequest } from '../services/backendApi'
-import type { LocalDeviceInfo } from '../types'
+import type { AgentAuthenticationStatus, LocalDeviceInfo } from '../types'
 import { Icon } from './Icon'
 
 interface DeviceRegistrationDialogProps {
   localDevice: LocalDeviceInfo | null
+  agentAuthentication: AgentAuthenticationStatus | null
   registration: DeviceRegistration | null
   enrollmentComplete: boolean
   busy: boolean
@@ -32,19 +33,28 @@ function operatingSystemValue(
 interface DeviceAuthorizationConsentProps {
   checked: boolean
   onChange: (checked: boolean) => void
+  reauthorizingAgent: boolean
 }
 
 function DeviceAuthorizationConsent({
   checked,
-  onChange
+  onChange,
+  reauthorizingAgent
 }: DeviceAuthorizationConsentProps): React.JSX.Element {
   return (
     <aside className="device-authorization-notice" aria-labelledby="device-authorization-title">
       <h3 id="device-authorization-title">Vinculación del agente</h3>
       <ul>
-        <li>Registrar este equipo en tu cuenta y guardar la credencial del agente de forma segura.</li>
+        <li>
+          {reauthorizingAgent
+            ? 'Autorizar una credencial nueva para el agente de este equipo.'
+            : 'Registrar este equipo en tu cuenta y guardar la credencial del agente de forma segura.'}
+        </li>
         <li>Permitir que el agente se autentique con JRemote y reporte su estado.</li>
-        <li>Esto no autoriza por sí solo conexiones entrantes; ese permiso se solicita por separado durante tu sesión.</li>
+        <li>
+          Esto no autoriza por sí solo conexiones entrantes; ese permiso se solicita por separado
+          durante tu sesión.
+        </li>
       </ul>
       <p>
         El control de teclado y ratón está disponible actualmente solo con el agente Linux. Las
@@ -56,7 +66,11 @@ function DeviceAuthorizationConsent({
           checked={checked}
           onChange={(event) => onChange(event.currentTarget.checked)}
         />
-        <span>Entiendo y autorizo registrar este equipo y vincular su agente.</span>
+        <span>
+          {reauthorizingAgent
+            ? 'Entiendo y autorizo volver a vincular el agente de este equipo.'
+            : 'Entiendo y autorizo registrar este equipo y vincular su agente.'}
+        </span>
       </label>
     </aside>
   )
@@ -64,6 +78,7 @@ function DeviceAuthorizationConsent({
 
 export function DeviceRegistrationDialog({
   localDevice,
+  agentAuthentication,
   registration,
   enrollmentComplete,
   busy,
@@ -74,6 +89,7 @@ export function DeviceRegistrationDialog({
 }: DeviceRegistrationDialogProps): React.JSX.Element {
   const [validationError, setValidationError] = useState<string | null>(null)
   const [authorizationConsent, setAuthorizationConsent] = useState(false)
+  const reauthorizingAgent = agentAuthentication === 'AUTHENTICATION_REQUIRED'
 
   const submit = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
@@ -139,14 +155,18 @@ export function DeviceRegistrationDialog({
             ? registration.alreadyRegistered
               ? 'DISPOSITIVO EXISTENTE'
               : 'CREDENCIAL DEL AGENTE'
-            : 'NUEVO DISPOSITIVO'}
+            : reauthorizingAgent
+              ? 'AUTENTICACIÓN DEL AGENTE'
+              : 'NUEVO DISPOSITIVO'}
         </span>
         <h2 id="register-device-title">
           {registration
             ? registration.alreadyRegistered
               ? 'Este equipo ya está registrado'
               : 'Credencial inicial'
-            : 'Registrar dispositivo'}
+            : reauthorizingAgent
+              ? 'Volver a autorizar este agente'
+              : 'Registrar dispositivo'}
         </h2>
         {registration ? (
           <>
@@ -154,13 +174,16 @@ export function DeviceRegistrationDialog({
               <DeviceAuthorizationConsent
                 checked={authorizationConsent}
                 onChange={setAuthorizationConsent}
+                reauthorizingAgent={reauthorizingAgent}
               />
             )}
             <p className="dialog-description">
               {registration.alreadyRegistered
                 ? enrollmentComplete
                   ? 'El agente se autenticó con el dispositivo existente. No se creó otro registro ni se reemplazó su credencial.'
-                  : 'Este equipo ya está registrado. No se creó otro dispositivo ni se cambió su credencial. Si el agente perdió su credencial, puedes autorizarlo de nuevo.'
+                  : reauthorizingAgent
+                    ? 'El backend rechazó la credencial actual. Autoriza la emisión de una credencial nueva para volver a vincular este agente.'
+                    : 'Este equipo ya está registrado. No se creó otro dispositivo ni se cambió su credencial. Si el agente perdió su credencial, puedes autorizarlo de nuevo.'
                 : enrollmentComplete
                   ? 'El dispositivo se registró y el agente Rust se autenticó con el backend. La credencial se guardó en el almacén seguro del sistema.'
                   : 'El dispositivo ya se creó. Desktop está vinculando automáticamente el agente Rust mediante el backend.'}
@@ -205,12 +228,14 @@ export function DeviceRegistrationDialog({
         ) : (
           <form onSubmit={submit}>
             <p className="dialog-description">
-              Se requiere una sesión iniciada. Al confirmar, JRemote registrará este equipo y
-              entregará una credencial al agente para conectarse con el backend.
+              {reauthorizingAgent
+                ? 'El backend rechazó la credencial guardada. Autoriza la vinculación para que JRemote busque el registro de esta instalación y permita emitir una credencial nueva al agente.'
+                : 'Se requiere una sesión iniciada. Al confirmar, JRemote registrará este equipo y entregará una credencial al agente para conectarse con el backend.'}
             </p>
             <DeviceAuthorizationConsent
               checked={authorizationConsent}
               onChange={setAuthorizationConsent}
+              reauthorizingAgent={reauthorizingAgent}
             />
             <label className="field-label" htmlFor="register-device-name">
               Nombre del dispositivo
@@ -267,7 +292,13 @@ export function DeviceRegistrationDialog({
                 Ahora no
               </button>
               <button className="button button-primary" disabled={busy || !authorizationConsent}>
-                {busy ? 'Vinculando…' : 'Autorizar y vincular'}
+                {busy
+                  ? reauthorizingAgent
+                    ? 'Reautorizando…'
+                    : 'Vinculando…'
+                  : reauthorizingAgent
+                    ? 'Buscar y autorizar agente'
+                    : 'Autorizar y vincular'}
               </button>
             </div>
           </form>

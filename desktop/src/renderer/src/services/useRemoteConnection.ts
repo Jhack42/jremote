@@ -537,6 +537,7 @@ export function useRemoteConnection(
         setIsVideoReconfiguring(false)
       })
       channel.addEventListener('error', () => {
+        if (!active || channel.readyState !== 'open' || peer?.connectionState === 'closed') return
         onError('Se produjo un error en el canal de vídeo remoto.')
       })
       channel.addEventListener('message', (event: MessageEvent<unknown>) => {
@@ -744,7 +745,9 @@ export function useRemoteConnection(
       if (message.type === 'close') {
         setState('closed')
         setSignalingState('failed')
-        onError(message.message ?? 'La sesión remota se cerró.')
+        if (message.reason !== 'session-ended') {
+          onError(message.message ?? 'La sesión remota se cerró.')
+        }
         peer?.close()
         transport.close()
         return

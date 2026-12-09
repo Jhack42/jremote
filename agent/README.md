@@ -60,6 +60,12 @@ La autorización inicial del portal pide pantalla, teclado y ratón en el mismo
 flujo. JRemote mantiene bloqueado el envío de entrada hasta recibir la
 autorización de control del backend.
 
+La selección del módulo específico se hace en compilación según `target_os`:
+Linux usa `src/capture/linux.rs` para Wayland/PipeWire y el fallback XCap; Windows
+usa `src/capture/windows.rs` con XCap y la composición del cursor del sistema.
+El administrador y la codificación de frames compartidos permanecen en
+`src/capture.rs`.
+
 Durante una captura portal, la ausencia temporal de frames ya no cierra la
 sesión WebRTC. El agente registra los estados del stream PipeWire y los tiempos
 sin frames, informa al visor y, tras varios timeouts, intenta reabrir el remote
@@ -296,6 +302,9 @@ cargo build --release
 Para construir el instalador de Desktop con el agente integrado, instala Rust para `x86_64-pc-windows-msvc`, Visual Studio Build Tools con C++ para escritorio y pnpm. Desde `desktop/`, ejecuta `pnpm run build:win`; el agente se compila automáticamente en Release.
 
 Para desarrollo local puede usarse `http://localhost:9011`. Ejecuta el agente bajo la misma cuenta Windows que realizó `enroll`, ya que la credencial queda en el almacén seguro de esa cuenta.
+
+La captura de Windows usa XCap y dibuja el cursor del sistema mediante la
+implementación Win32 de `src/capture/windows.rs`.
 
 ## Operación
 

@@ -9,6 +9,10 @@ pnpm install
 pnpm dev
 ```
 
+`pnpm dev` recompila primero el agente Rust integrado para que su protocolo
+coincida con el Desktop del workspace. Si ejecutas `electron-vite dev`
+directamente, debes correr antes `pnpm run build:agent`.
+
 Validaciones y compilación:
 
 ```bash
