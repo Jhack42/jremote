@@ -8,12 +8,14 @@ use std::{
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use if_addrs::IfAddr;
 use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{self, Ed25519KeyPair, KeyPair},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use socket2::SockRef;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tokio::process::Command;
 use tokio::{
@@ -176,12 +178,33 @@ pub async fn run(
     identity: LanIdentity,
     mut registered_device_id: watch::Receiver<Option<String>>,
 ) -> Result<()> {
+    let interfaces =
+        local_ipv4_interfaces().map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
+    if interfaces.is_empty() {
+        return Err(AgentError::LanDiscovery(
+            "No se encontraron interfaces IPv4 locales para el descubrimiento LAN.".to_owned(),
+        ));
+    }
+
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))
         .await
         .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
-    socket
-        .join_multicast_v4(DISCOVERY_GROUP, Ipv4Addr::UNSPECIFIED)
-        .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
+    let mut joined_interfaces = Vec::new();
+    for interface in interfaces {
+        match socket.join_multicast_v4(DISCOVERY_GROUP, interface) {
+            Ok(()) => joined_interfaces.push(interface),
+            Err(error) => {
+                let message = format!("No se pudo habilitar multicast en {interface}: {error}");
+                warn!(interface = %interface, reason = %error, "No se pudo unir el grupo multicast LAN.");
+                info_event(&sender, message);
+            }
+        }
+    }
+    if joined_interfaces.is_empty() {
+        return Err(AgentError::LanDiscovery(
+            "No se pudo habilitar multicast en ninguna interfaz IPv4 local.".to_owned(),
+        ));
+    }
     socket
         .set_multicast_ttl_v4(1)
         .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
@@ -204,13 +227,19 @@ pub async fn run(
     neighbor_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut neighbors = HashMap::<String, NeighborHost>::new();
     let mut last_neighbor_error = None::<String>;
+    let mut last_multicast_send_error = None::<String>;
     let mut buffer = [0_u8; MAX_DATAGRAM_SIZE];
 
     info_event(
         &sender,
         format!(
-            "Descubrimiento LAN activo; identidad {}",
-            identity.device_id
+            "Descubrimiento LAN activo en interfaces {}; identidad {}",
+            joined_interfaces
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            identity.device_id,
         ),
     );
 
@@ -227,10 +256,33 @@ pub async fn run(
                 )?;
                 let bytes = serde_json::to_vec(&beacon)
                     .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
-                socket
-                    .send_to(&bytes, (DISCOVERY_GROUP, DISCOVERY_PORT))
-                    .await
-                    .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
+                let mut send_errors = Vec::new();
+                for interface in &joined_interfaces {
+                    if let Err(error) = SockRef::from(&socket).set_multicast_if_v4(interface) {
+                        send_errors.push(format!("{interface}: {error}"));
+                        continue;
+                    }
+                    if let Err(error) = socket
+                        .send_to(&bytes, (DISCOVERY_GROUP, DISCOVERY_PORT))
+                        .await
+                    {
+                        send_errors.push(format!("{interface}: {error}"));
+                    }
+                }
+                if send_errors.is_empty() {
+                    last_multicast_send_error = None;
+                } else {
+                    let detail = send_errors.join("; ");
+                    if last_multicast_send_error.as_deref() != Some(&detail) {
+                        let message = format!(
+                        "No se pudieron enviar anuncios multicast por todas las interfaces: {}",
+                            detail
+                        );
+                        warn!(reason = %message, "Falló el envío de anuncios LAN.");
+                        info_event(&sender, message);
+                        last_multicast_send_error = Some(detail);
+                    }
+                }
                 update_expired_peers(&mut peers, &sender);
             }
             changed = registered_device_id.changed() => {
@@ -289,6 +341,27 @@ pub async fn run(
             }
         }
     }
+}
+
+fn local_ipv4_interfaces() -> std::io::Result<Vec<Ipv4Addr>> {
+    let mut addresses = if_addrs::get_if_addrs()?
+        .into_iter()
+        .filter_map(|interface| {
+            if interface.is_loopback() {
+                return None;
+            }
+            match interface.addr {
+                IfAddr::V4(address) => {
+                    let ip = address.ip;
+                    (!ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast()).then_some(ip)
+                }
+                IfAddr::V6(_) => None,
+            }
+        })
+        .collect::<Vec<_>>();
+    addresses.sort_unstable();
+    addresses.dedup();
+    Ok(addresses)
 }
 
 fn create_beacon(
