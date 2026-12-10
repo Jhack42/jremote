@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { hostname } from 'os'
+import { hostname, networkInterfaces } from 'os'
 import { promisify } from 'node:util'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import { autoUpdater, type UpdateInfo } from 'electron-updater'
@@ -28,6 +28,14 @@ protocol.registerSchemesAsPrivileged([
     privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true }
   }
 ])
+
+function getLocalIpv4Addresses(): string | null {
+  const addresses = Object.values(networkInterfaces())
+    .flatMap((interfaces) => interfaces ?? [])
+    .filter((networkInterface) => networkInterface.family === 'IPv4' && !networkInterface.internal)
+    .map((networkInterface) => networkInterface.address)
+  return addresses.length ? addresses.join(', ') : null
+}
 
 const execFileAsync = promisify(execFile)
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
@@ -625,7 +633,7 @@ function registerIpcHandlers(): void {
       operatingSystem: getOperatingSystem(),
       osVersion: agent?.deviceInfo?.osVersion ?? null,
       agentStatus,
-      localAddress: null,
+      localAddress: getLocalIpv4Addresses(),
       agentVersion: agent?.version ?? null,
       agentDiagnostic: agent?.error ?? agent?.diagnostic ?? null,
       appVersion: app.getVersion()

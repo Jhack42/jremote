@@ -1124,6 +1124,61 @@ function App(): React.JSX.Element {
     }
   }
 
+  const copyLanDetectionDiagnostic = async (): Promise<void> => {
+    const registeredLocalDevice = findCurrentDevice(devices, localDevice)
+    const report = [
+      'JRemote Desktop - Diagnóstico de detección en red local',
+      `Generado: ${new Date().toISOString()}`,
+      '',
+      'Equipo actual',
+      `Nombre: ${localDevice?.name ?? 'No informado'}`,
+      `Sistema operativo: ${localDevice?.operatingSystem ?? 'No informado'} ${localDevice?.osVersion ?? ''}`.trim(),
+      `Direcciones IPv4 locales: ${localDevice?.localAddress ?? 'No detectadas'}`,
+      `ID registrado: ${registeredLocalDevice?.id ?? 'Este equipo no está registrado'}`,
+      `Huella LAN del agente: ${agentState?.deviceInfo?.deviceId ?? 'No informada'}`,
+      '',
+      'Estado del descubrimiento',
+      `Agente: ${agentState?.status ?? localDevice?.agentStatus ?? 'No informado'}`,
+      `Descubrimiento LAN: ${agentState?.lanDiscoveryStatus ?? 'No informado'}`,
+      `Error del agente: ${agentState?.error ?? 'Ninguno informado'}`,
+      `Diagnóstico reciente: ${agentState?.diagnostic ?? localDevice?.agentDiagnostic ?? 'Ninguno informado'}`,
+      `Pares JRemote recibidos: ${lanDevices.length}`,
+      ...(lanDevices.length
+        ? lanDevices.map(
+            (device) =>
+              `- ${device.name} | ${device.ipAddress} | ${device.status} | protocolo ${device.protocolVersion} | ID registrado ${device.registeredDeviceId ?? 'no anunciado'}`
+          )
+        : ['- Ningún otro agente JRemote anunció su presencia.']),
+      `Equipos en caché ARP: ${lanHosts.length}`,
+      ...(lanHosts.length
+        ? lanHosts.map((host) => `- ${host.ipAddress} | MAC ${host.macAddress}`)
+        : ['- No se recibieron equipos desde la caché ARP del sistema.']),
+      '',
+      'Nota: este equipo no se anuncia a sí mismo como un par LAN para evitar duplicar su tarjeta. El icono LAN de este equipo se basa en que tenga una IPv4 local y el descubrimiento esté activo.',
+      'El descubrimiento de otros equipos usa anuncios multicast JRemote y la caché ARP existente; no sondea toda la subred.',
+      '',
+      'Diagnósticos recientes del agente:',
+      ...(agentState?.diagnostics.length
+        ? agentState.diagnostics.map((diagnostic, index) => `${index + 1}. ${diagnostic}`)
+        : ['No hay diagnósticos recientes registrados.'])
+    ].join('\n')
+
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('El portapapeles no está disponible en esta ventana.')
+      }
+      await navigator.clipboard.writeText(report)
+      notify('Diagnóstico de red local copiado al portapapeles.', 'success')
+    } catch (error) {
+      notify(
+        error instanceof Error
+          ? `No se pudo copiar el diagnóstico: ${error.message}`
+          : 'No se pudo copiar el diagnóstico de red local.',
+        'error'
+      )
+    }
+  }
+
   const pendingFeature = (feature: string): void => {
     notify(`${feature}: pendiente de integración. Esta acción no se ha ejecutado.`, 'info')
   }
@@ -1259,6 +1314,9 @@ function App(): React.JSX.Element {
   }
 
   const page = (): React.JSX.Element => {
+    const localNetworkAvailable =
+      agentState?.lanDiscoveryStatus === 'ONLINE' && Boolean(localDevice?.localAddress)
+
     switch (activePage) {
       case 'home':
         return (
@@ -1274,8 +1332,10 @@ function App(): React.JSX.Element {
             onNavigate={setActivePage}
             loading={backendAvailable && (loadingDevices || lookingUp)}
             onCopyId={() => void copyLocalId()}
+            onCopyLanDiagnostic={() => void copyLanDetectionDiagnostic()}
             copied={copied}
             backendAvailable={backendAvailable}
+            localNetworkAvailable={localNetworkAvailable}
           />
         )
       case 'devices':
@@ -1285,6 +1345,7 @@ function App(): React.JSX.Element {
             lanDevices={lanDevices}
             lanHosts={lanHosts}
             localDevice={localDevice}
+            localNetworkAvailable={localNetworkAvailable}
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
             onToggleFavorite={toggleFavorite}

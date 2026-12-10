@@ -14,8 +14,10 @@ interface HomePageProps {
   onNavigate: (page: PageId) => void
   loading: boolean
   onCopyId: () => void
+  onCopyLanDiagnostic: () => void
   copied: boolean
   backendAvailable: boolean
+  localNetworkAvailable: boolean
 }
 
 export function HomePage({
@@ -28,8 +30,10 @@ export function HomePage({
   onNavigate,
   loading,
   onCopyId,
+  onCopyLanDiagnostic,
   copied,
-  backendAvailable
+  backendAvailable,
+  localNetworkAvailable
 }: HomePageProps): React.JSX.Element {
   const [deviceId, setDeviceId] = useState('')
   const [validationError, setValidationError] = useState('')
@@ -185,15 +189,25 @@ export function HomePage({
             <h2>Mis dispositivos</h2>
             <p>Este equipo y los equipos asociados a tu espacio</p>
           </div>
-          <button className="text-button" onClick={() => onNavigate('devices')}>
-            Ver todos <Icon name="chevron" size={14} />
-          </button>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <button
+              className="text-button"
+              type="button"
+              onClick={onCopyLanDiagnostic}
+              title="Copiar diagnóstico de detección en la red local"
+            >
+              <Icon name="copy" size={14} /> Copiar diagnóstico LAN
+            </button>
+            <button className="text-button" onClick={() => onNavigate('devices')}>
+              Ver todos <Icon name="chevron" size={14} />
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
           <DeviceCard
             device={localCardDevice}
             variant="square"
-            localNetwork={localDevice?.agentStatus === 'connected'}
+            localNetwork={localNetworkAvailable}
             wallpaperOverride={localWallpaper}
             idLabel={registeredLocalDevice?.id ?? 'No registrado'}
             statusLabel={

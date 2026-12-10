@@ -9,6 +9,7 @@ interface DevicesPageProps {
   lanDevices: LanDevice[]
   lanHosts: LanHost[]
   localDevice: LocalDeviceInfo | null
+  localNetworkAvailable: boolean
   loading: boolean
   onConnect: (device: Device) => void
   onToggleFavorite: (id: string) => void
@@ -21,6 +22,7 @@ export function DevicesPage({
   lanDevices,
   lanHosts,
   localDevice,
+  localNetworkAvailable,
   loading,
   onConnect,
   onToggleFavorite,
@@ -98,7 +100,9 @@ export function DevicesPage({
               device={device}
               variant="square"
               localNetwork={
-                isCurrentDevice(device, localDevice) || isOnLocalNetwork(device, lanDevices)
+                isCurrentDevice(device, localDevice)
+                  ? localNetworkAvailable
+                  : isOnLocalNetwork(device, lanDevices)
               }
               onCopyDiagnostic={
                 isCurrentDevice(device, localDevice) && device.status !== 'online'
