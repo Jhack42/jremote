@@ -43,6 +43,7 @@ const MAX_DATAGRAM_SIZE: usize = 2048;
 const NEIGHBOR_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const RESPONSE_COOLDOWN: Duration = Duration::from_secs(1);
+const REJECTION_LOG_COOLDOWN: Duration = Duration::from_secs(5);
 const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -333,6 +334,7 @@ pub async fn run(
     neighbor_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut neighbors = HashMap::<String, NeighborHost>::new();
     let mut response_cooldowns = HashMap::<Ipv4Addr, Instant>::new();
+    let mut last_rejection_reports = HashMap::<IpAddr, Instant>::new();
     let mut last_neighbor_error = None::<String>;
     let mut last_multicast_send_error = None::<String>;
     let mut buffer = [0_u8; MAX_DATAGRAM_SIZE];
@@ -393,6 +395,8 @@ pub async fn run(
                 let now = Instant::now();
                 response_cooldowns
                     .retain(|_, last_response| now.duration_since(*last_response) < RESPONSE_COOLDOWN);
+                last_rejection_reports
+                    .retain(|_, last_report| now.duration_since(*last_report) < REJECTION_LOG_COOLDOWN);
                 let expired_requests = pending_requests
                     .iter()
                     .filter(|(_, pending)| now.duration_since(pending.sent_at) > REQUEST_TIMEOUT)
@@ -492,22 +496,39 @@ pub async fn run(
                     Ok(message) => message,
                     Err(error) => {
                         debug!(reason = %error, "Se ignoró un anuncio LAN con formato inválido.");
+                        report_lan_rejection(
+                            &sender,
+                            address,
+                            "el datagrama no contiene un mensaje de descubrimiento válido",
+                            &mut last_rejection_reports,
+                        );
                         continue;
                     }
                 };
                 let (beacon, response_request_id) = match message {
                     DiscoveryMessage::Request(request) => {
+                        if let Some(reason) = request_rejection_reason(
+                            &request,
+                            address,
+                            &joined_interfaces,
+                            &response_cooldowns,
+                        ) {
+                            report_lan_rejection(
+                                &sender,
+                                address,
+                                reason,
+                                &mut last_rejection_reports,
+                            );
+                            continue;
+                        }
                         let IpAddr::V4(source_ip) = address.ip() else {
                             continue;
                         };
-                        if !is_valid_discovery_request(&request)
-                            || !is_local_subnet(source_ip, &joined_interfaces)
-                            || joined_interfaces.iter().any(|interface| interface.ip == source_ip)
-                            || response_cooldowns.contains_key(&source_ip)
-                        {
-                            continue;
-                        }
                         response_cooldowns.insert(source_ip, Instant::now());
+                        info_event(
+                            &sender,
+                            format!("Solicitud LAN válida recibida desde {address}."),
+                        );
                         let registered_device_id = registered_device_id.borrow().clone();
                         let beacon = create_beacon(
                             &identity,
@@ -543,21 +564,19 @@ pub async fn run(
                         continue;
                     }
                     DiscoveryMessage::Response(response) => {
-                        let IpAddr::V4(source_ip) = address.ip() else {
-                            continue;
-                        };
-                        let matches_pending_request = pending_requests
-                            .get(&response.request_id)
-                            .is_some_and(|pending| {
-                                pending.sent_at.elapsed() <= REQUEST_TIMEOUT
-                                    && (pending.accepts_any_local_peer
-                                        || pending.target_ips.contains(&source_ip))
-                            });
-                        if !is_valid_discovery_response(&response)
-                            || !matches_pending_request
-                            || address.port() != DISCOVERY_PORT
-                            || !is_local_subnet(source_ip, &joined_interfaces)
-                        {
+                        if let Some(reason) = response_rejection_reason(
+                            &response,
+                            address,
+                            &pending_requests,
+                            &joined_interfaces,
+                            Instant::now(),
+                        ) {
+                            report_lan_rejection(
+                                &sender,
+                                address,
+                                reason,
+                                &mut last_rejection_reports,
+                            );
                             continue;
                         }
                         (response.beacon, Some(response.request_id))
@@ -565,7 +584,18 @@ pub async fn run(
                     DiscoveryMessage::Beacon(beacon) => (beacon, None),
                 };
                 let now_ms = unix_time_ms();
-                if !verify_beacon(&beacon, now_ms) || beacon.payload.device_id == identity.device_id {
+                if !verify_beacon(&beacon, now_ms) {
+                    if response_request_id.is_some() {
+                        report_lan_rejection(
+                            &sender,
+                            address,
+                            "la firma, identidad o timestamp de la respuesta no es válido",
+                            &mut last_rejection_reports,
+                        );
+                    }
+                    continue;
+                }
+                if beacon.payload.device_id == identity.device_id {
                     continue;
                 }
 
@@ -691,6 +721,82 @@ fn discovery_targets(
     targets.sort_unstable();
     targets.dedup();
     targets
+}
+
+fn request_rejection_reason(
+    request: &DiscoveryRequest,
+    address: SocketAddr,
+    interfaces: &[LocalIpv4Interface],
+    response_cooldowns: &HashMap<Ipv4Addr, Instant>,
+) -> Option<&'static str> {
+    if !is_valid_discovery_request(request) {
+        return Some("tipo, versión o identificador de solicitud no válido");
+    }
+    let IpAddr::V4(source_ip) = address.ip() else {
+        return Some("la dirección de origen no es IPv4");
+    };
+    if !is_local_subnet(source_ip, interfaces) {
+        return Some("la dirección de origen no pertenece a una subred local");
+    }
+    if interfaces.iter().any(|interface| interface.ip == source_ip) {
+        return Some("la solicitud proviene de una interfaz de este mismo equipo");
+    }
+    if response_cooldowns.contains_key(&source_ip) {
+        return Some("límite temporal de respuestas para esta IP");
+    }
+    None
+}
+
+fn response_rejection_reason(
+    response: &DiscoveryResponse,
+    address: SocketAddr,
+    pending_requests: &HashMap<String, PendingDiscoveryRequest>,
+    interfaces: &[LocalIpv4Interface],
+    now: Instant,
+) -> Option<&'static str> {
+    if !is_valid_discovery_response(response) {
+        return Some("tipo de respuesta o identificador de solicitud no válido");
+    }
+    let Some(pending) = pending_requests.get(&response.request_id) else {
+        return Some("no coincide con una solicitud pendiente");
+    };
+    if now.duration_since(pending.sent_at) > REQUEST_TIMEOUT {
+        return Some("la respuesta llegó después del tiempo de espera");
+    }
+    if address.port() != DISCOVERY_PORT {
+        return Some("el puerto de origen no coincide con el puerto de descubrimiento");
+    }
+    let IpAddr::V4(source_ip) = address.ip() else {
+        return Some("la dirección de origen no es IPv4");
+    };
+    if !is_local_subnet(source_ip, interfaces) {
+        return Some("la dirección de origen no pertenece a una subred local");
+    }
+    if !pending.accepts_any_local_peer && !pending.target_ips.contains(&source_ip) {
+        return Some("la IP de origen no estaba entre los destinos consultados");
+    }
+    None
+}
+
+fn report_lan_rejection(
+    sender: &mpsc::UnboundedSender<Value>,
+    address: SocketAddr,
+    reason: &str,
+    last_reports: &mut HashMap<IpAddr, Instant>,
+) {
+    let now = Instant::now();
+    let source_ip = address.ip();
+    if last_reports
+        .get(&source_ip)
+        .is_some_and(|last_report| now.duration_since(*last_report) < REJECTION_LOG_COOLDOWN)
+    {
+        return;
+    }
+    last_reports.insert(source_ip, now);
+    info_event(
+        sender,
+        format!("Paquete LAN descartado desde {address}: {reason}."),
+    );
 }
 
 fn create_beacon(
@@ -1087,16 +1193,21 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
 mod tests {
     use super::{
         DiscoveryMessage, DiscoveryPayload, DiscoveryRequest, DiscoveryResponse,
-        LocalIpv4Interface, NeighborHost, PROTOCOL_VERSION, SignedBeacon, discovery_targets,
-        fingerprint, is_local_subnet, is_valid_discovery_request, is_valid_discovery_response,
-        parse_discovery_message, unix_time_ms, verify_beacon,
+        LocalIpv4Interface, NeighborHost, PROTOCOL_VERSION, PendingDiscoveryRequest, SignedBeacon,
+        discovery_targets, fingerprint, is_local_subnet, is_valid_discovery_request,
+        is_valid_discovery_response, parse_discovery_message, response_rejection_reason,
+        unix_time_ms, verify_beacon,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::{
         rand::SystemRandom,
         signature::{Ed25519KeyPair, KeyPair},
     };
-    use std::{collections::HashMap, net::Ipv4Addr};
+    use std::{
+        collections::{HashMap, HashSet},
+        net::{Ipv4Addr, SocketAddr},
+        time::Instant,
+    };
 
     fn signed_beacon_with_registered_id(registered_device_id: &str) -> SignedBeacon {
         let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("key generation");
@@ -1175,6 +1286,52 @@ mod tests {
             Ipv4Addr::new(192, 168, 2, 50),
             &[interface]
         ));
+    }
+
+    #[test]
+    fn explains_when_response_source_was_not_a_query_target() {
+        let request_id = URL_SAFE_NO_PAD.encode([4_u8; 16]);
+        let response = DiscoveryResponse {
+            message_type: "jremote-here".to_owned(),
+            request_id: request_id.clone(),
+            beacon: signed_beacon(),
+        };
+        let interfaces = [LocalIpv4Interface {
+            ip: Ipv4Addr::new(192, 168, 1, 10),
+            netmask: Ipv4Addr::new(255, 255, 255, 0),
+        }];
+        let mut pending = HashMap::new();
+        pending.insert(
+            request_id,
+            PendingDiscoveryRequest {
+                sent_at: Instant::now(),
+                target_ips: HashSet::from([Ipv4Addr::new(192, 168, 1, 46)]),
+                accepts_any_local_peer: false,
+                destinations: "unicast test".to_owned(),
+                responders: HashSet::new(),
+            },
+        );
+
+        assert_eq!(
+            response_rejection_reason(
+                &response,
+                SocketAddr::from(([192, 168, 1, 47], super::DISCOVERY_PORT)),
+                &pending,
+                &interfaces,
+                Instant::now()
+            ),
+            Some("la IP de origen no estaba entre los destinos consultados")
+        );
+        assert_eq!(
+            response_rejection_reason(
+                &response,
+                SocketAddr::from(([192, 168, 1, 46], super::DISCOVERY_PORT)),
+                &pending,
+                &interfaces,
+                Instant::now()
+            ),
+            None
+        );
     }
 
     #[test]

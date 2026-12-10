@@ -1128,7 +1128,12 @@ function App(): React.JSX.Element {
     const registeredLocalDevice = findCurrentDevice(devices, localDevice)
     const lanTrafficDiagnostics =
       agentState?.diagnostics.filter(
-        (diagnostic) => diagnostic.includes('Consulta LAN') || diagnostic.includes('Respuesta LAN')
+        (diagnostic) =>
+          diagnostic.includes('LAN') &&
+          (diagnostic.includes('Consulta') ||
+            diagnostic.includes('Respuesta') ||
+            diagnostic.includes('Solicitud') ||
+            diagnostic.includes('descartado'))
       ) ?? []
     const report = [
       'JRemote Desktop - Diagnóstico de detección en red local',
