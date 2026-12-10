@@ -37,8 +37,7 @@ const DISCOVERY_PORT: u16 = 48_763;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(3);
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(15);
 const OFFLINE_RETENTION: Duration = Duration::from_secs(300);
-const BEACON_MAX_AGE: Duration = Duration::from_secs(20);
-const MAX_FUTURE_SKEW: Duration = Duration::from_secs(5);
+const MAX_CLOCK_SKEW: Duration = Duration::from_secs(300);
 const MAX_DATAGRAM_SIZE: usize = 2048;
 const NEIGHBOR_POLL_INTERVAL: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
@@ -845,11 +844,15 @@ fn beacon_rejection_reason(beacon: &SignedBeacon, now_ms: u64) -> Option<&'stati
     {
         return Some("campos de identidad del anuncio no válidos");
     }
-    if payload.timestamp_ms > now_ms.saturating_add(MAX_FUTURE_SKEW.as_millis() as u64) {
-        return Some("timestamp futuro; revisa la hora del sistema");
+    if payload.timestamp_ms > now_ms.saturating_add(MAX_CLOCK_SKEW.as_millis() as u64) {
+        return Some(
+            "timestamp futuro fuera de la tolerancia de 5 minutos; revisa la hora del sistema",
+        );
     }
-    if now_ms.saturating_sub(payload.timestamp_ms) > BEACON_MAX_AGE.as_millis() as u64 {
-        return Some("timestamp del anuncio vencido; revisa la hora del sistema");
+    if now_ms.saturating_sub(payload.timestamp_ms) > MAX_CLOCK_SKEW.as_millis() as u64 {
+        return Some(
+            "timestamp del anuncio supera la tolerancia de 5 minutos; revisa la hora del sistema",
+        );
     }
 
     let Ok(public_key) = URL_SAFE_NO_PAD.decode(&payload.public_key) else {
@@ -1221,6 +1224,10 @@ mod tests {
     };
 
     fn signed_beacon_with_registered_id(registered_device_id: &str) -> SignedBeacon {
+        signed_beacon_with_timestamp(registered_device_id, unix_time_ms())
+    }
+
+    fn signed_beacon_with_timestamp(registered_device_id: &str, timestamp_ms: u64) -> SignedBeacon {
         let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("key generation");
         let key_pair = Ed25519KeyPair::from_pkcs8(key.as_ref()).expect("key parsing");
         let public_key = key_pair.public_key().as_ref();
@@ -1232,7 +1239,7 @@ mod tests {
             operating_system: "Linux".to_owned(),
             os_version: Some("Linux (Ubuntu 24.04)".to_owned()),
             registered_device_id: Some(registered_device_id.to_owned()),
-            timestamp_ms: unix_time_ms(),
+            timestamp_ms,
             nonce: URL_SAFE_NO_PAD.encode([7_u8; 16]),
         };
         let bytes = serde_json::to_vec(&payload).expect("payload serialization");
@@ -1401,6 +1408,20 @@ mod tests {
     }
 
     #[test]
+    fn accepts_signed_beacons_with_clock_skew_within_five_minutes() {
+        let now_ms = unix_time_ms();
+        let future =
+            signed_beacon_with_timestamp("550e8400-e29b-41d4-a716-446655440000", now_ms + 60_000);
+        let past = signed_beacon_with_timestamp(
+            "550e8400-e29b-41d4-a716-446655440000",
+            now_ms.saturating_sub(60_000),
+        );
+
+        assert!(verify_beacon(&future, now_ms));
+        assert!(verify_beacon(&past, now_ms));
+    }
+
+    #[test]
     fn rejects_tampered_and_expired_beacons() {
         let mut tampered = signed_beacon();
         tampered.payload.name.push_str("-changed");
@@ -1410,12 +1431,28 @@ mod tests {
             Some("la firma Ed25519 del anuncio no coincide")
         );
 
-        let mut expired = signed_beacon();
-        expired.payload.timestamp_ms = unix_time_ms().saturating_sub(30_000);
-        assert!(!verify_beacon(&expired, unix_time_ms()));
+        let now_ms = unix_time_ms();
+        let expired = signed_beacon_with_timestamp(
+            "550e8400-e29b-41d4-a716-446655440000",
+            now_ms.saturating_sub(super::MAX_CLOCK_SKEW.as_millis() as u64 + 1),
+        );
+        assert!(!verify_beacon(&expired, now_ms));
         assert_eq!(
-            beacon_rejection_reason(&expired, unix_time_ms()),
-            Some("timestamp del anuncio vencido; revisa la hora del sistema")
+            beacon_rejection_reason(&expired, now_ms),
+            Some(
+                "timestamp del anuncio supera la tolerancia de 5 minutos; revisa la hora del sistema"
+            )
+        );
+
+        let too_far_in_future = signed_beacon_with_timestamp(
+            "550e8400-e29b-41d4-a716-446655440000",
+            now_ms.saturating_add(super::MAX_CLOCK_SKEW.as_millis() as u64 + 1),
+        );
+        assert_eq!(
+            beacon_rejection_reason(&too_far_in_future, now_ms),
+            Some(
+                "timestamp futuro fuera de la tolerancia de 5 minutos; revisa la hora del sistema"
+            )
         );
     }
 
