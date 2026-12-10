@@ -758,7 +758,7 @@ async fn handle_lan_connection(
         return Err(AgentError::RemoteSession(error.to_string()));
     }
 
-    let (_, remote_access) = watch::channel(true);
+    let (remote_access_sender, remote_access) = watch::channel(true);
     let progress = AgentProgress::new();
     progress.record(
         "agent-session",
@@ -793,6 +793,7 @@ async fn handle_lan_connection(
         )),
     )
     .await;
+    remote_access_sender.send_replace(false);
     sessions.remove_control(&session_id);
     finish_active_session();
     let _ = sender.send(json!({

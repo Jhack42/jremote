@@ -342,24 +342,33 @@ export function SessionPage({
   const captureProvider =
     progressDetailString(latestCaptureProvider, 'captureProviderLabel') ??
     progressDetailString(latestCaptureProvider, 'captureProvider')
+  const isLanConnection = Boolean(session.lanConnection)
   const connectionSteps: {
     label: string
     detail: string
     status: ConnectionStepStatus
   }[] = [
     {
-      label: 'Sesión remota validada',
-      detail: `Sesión ${session.id} confirmada por el backend.`,
+      label: isLanConnection ? 'Solicitud LAN aprobada' : 'Sesión remota validada',
+      detail: isLanConnection
+        ? 'El anfitrión aprobó la conexión directa en la red local.'
+        : `Sesión ${session.id} confirmada por el backend.`,
       status: 'done'
     },
     {
-      label: 'Señalización con el backend',
+      label: isLanConnection ? 'Señalización LAN' : 'Señalización con el backend',
       detail:
         remote.signalingState === 'connected'
-          ? 'El canal de señalización está conectado.'
+          ? isLanConnection
+            ? 'El canal WebSocket directo está conectado.'
+            : 'El canal de señalización está conectado.'
           : remote.signalingState === 'failed'
-            ? 'No se pudo establecer la señalización.'
-            : 'Conectando el visor con el backend.',
+            ? isLanConnection
+              ? `No se pudo mantener el WebSocket directo con ${session.lanConnection?.ipAddress}:48764.`
+              : 'No se pudo establecer la señalización.'
+            : isLanConnection
+              ? `Conectando directamente con ${session.lanConnection?.ipAddress}:48764.`
+              : 'Conectando el visor con el backend.',
       status:
         remote.signalingState === 'connected'
           ? 'done'
@@ -370,9 +379,13 @@ export function SessionPage({
     {
       label: 'Agente remoto encontrado',
       detail: remote.agentPaired
-        ? 'El agente respondió a esta sesión.'
+        ? isLanConnection
+          ? 'El anfitrión aceptó la sesión y respondió.'
+          : 'El agente respondió a esta sesión.'
         : remote.signalingState === 'connected'
-          ? 'Backend listo; esperando respuesta del agente.'
+          ? isLanConnection
+            ? 'Esperando respuesta del agente anfitrión.'
+            : 'Backend listo; esperando respuesta del agente.'
           : 'Se confirmará cuando el agente responda.',
       status: remote.agentPaired
         ? 'done'
