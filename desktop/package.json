@@ -1,6 +1,6 @@
 {
   "name": "jremote",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "description": "JRemote remote desktop client",
   "main": "./out/main/index.js",
   "author": "JRemote",
