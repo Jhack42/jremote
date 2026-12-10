@@ -584,12 +584,12 @@ pub async fn run(
                     DiscoveryMessage::Beacon(beacon) => (beacon, None),
                 };
                 let now_ms = unix_time_ms();
-                if !verify_beacon(&beacon, now_ms) {
+                if let Some(reason) = beacon_rejection_reason(&beacon, now_ms) {
                     if response_request_id.is_some() {
                         report_lan_rejection(
                             &sender,
                             address,
-                            "la firma, identidad o timestamp de la respuesta no es válido",
+                            reason,
                             &mut last_rejection_reports,
                         );
                     }
@@ -827,10 +827,12 @@ fn create_beacon(
     })
 }
 
-fn verify_beacon(beacon: &SignedBeacon, now_ms: u64) -> bool {
+fn beacon_rejection_reason(beacon: &SignedBeacon, now_ms: u64) -> Option<&'static str> {
     let payload = &beacon.payload;
-    if !matches!(payload.protocol_version, 1..=PROTOCOL_VERSION)
-        || (payload.protocol_version == 1 && payload.os_version.is_some())
+    if !matches!(payload.protocol_version, 1..=PROTOCOL_VERSION) {
+        return Some("versión del anuncio no admitida");
+    }
+    if (payload.protocol_version == 1 && payload.os_version.is_some())
         || (payload.protocol_version < 3 && payload.registered_device_id.is_some())
         || payload
             .registered_device_id
@@ -840,31 +842,40 @@ fn verify_beacon(beacon: &SignedBeacon, now_ms: u64) -> bool {
         || payload.name.len() > 128
         || payload.device_id.len() != 64
         || payload.nonce.len() > 32
-        || payload.timestamp_ms > now_ms.saturating_add(MAX_FUTURE_SKEW.as_millis() as u64)
-        || now_ms.saturating_sub(payload.timestamp_ms) > BEACON_MAX_AGE.as_millis() as u64
     {
-        return false;
+        return Some("campos de identidad del anuncio no válidos");
+    }
+    if payload.timestamp_ms > now_ms.saturating_add(MAX_FUTURE_SKEW.as_millis() as u64) {
+        return Some("timestamp futuro; revisa la hora del sistema");
+    }
+    if now_ms.saturating_sub(payload.timestamp_ms) > BEACON_MAX_AGE.as_millis() as u64 {
+        return Some("timestamp del anuncio vencido; revisa la hora del sistema");
     }
 
     let Ok(public_key) = URL_SAFE_NO_PAD.decode(&payload.public_key) else {
-        return false;
+        return Some("clave pública con codificación inválida");
     };
     let Ok(signature_bytes) = URL_SAFE_NO_PAD.decode(&beacon.signature) else {
-        return false;
+        return Some("firma con codificación inválida");
     };
-    if public_key.len() != 32
-        || signature_bytes.len() != 64
-        || fingerprint(&public_key) != payload.device_id
-    {
-        return false;
+    if public_key.len() != 32 || signature_bytes.len() != 64 {
+        return Some("longitud de clave pública o firma inválida");
+    }
+    if fingerprint(&public_key) != payload.device_id {
+        return Some("la huella no coincide con la clave pública");
     }
     let Ok(encoded_payload) = serde_json::to_vec(payload) else {
-        return false;
+        return Some("no se pudo serializar el anuncio para verificarlo");
     };
 
     signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
         .verify(&encoded_payload, &signature_bytes)
-        .is_ok()
+        .err()
+        .map(|_| "la firma Ed25519 del anuncio no coincide")
+}
+
+fn verify_beacon(beacon: &SignedBeacon, now_ms: u64) -> bool {
+    beacon_rejection_reason(beacon, now_ms).is_none()
 }
 
 fn publish_peer(
@@ -1194,9 +1205,9 @@ mod tests {
     use super::{
         DiscoveryMessage, DiscoveryPayload, DiscoveryRequest, DiscoveryResponse,
         LocalIpv4Interface, NeighborHost, PROTOCOL_VERSION, PendingDiscoveryRequest, SignedBeacon,
-        discovery_targets, fingerprint, is_local_subnet, is_valid_discovery_request,
-        is_valid_discovery_response, parse_discovery_message, response_rejection_reason,
-        unix_time_ms, verify_beacon,
+        beacon_rejection_reason, discovery_targets, fingerprint, is_local_subnet,
+        is_valid_discovery_request, is_valid_discovery_response, parse_discovery_message,
+        response_rejection_reason, unix_time_ms, verify_beacon,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::{
@@ -1394,10 +1405,18 @@ mod tests {
         let mut tampered = signed_beacon();
         tampered.payload.name.push_str("-changed");
         assert!(!verify_beacon(&tampered, unix_time_ms()));
+        assert_eq!(
+            beacon_rejection_reason(&tampered, unix_time_ms()),
+            Some("la firma Ed25519 del anuncio no coincide")
+        );
 
         let mut expired = signed_beacon();
         expired.payload.timestamp_ms = unix_time_ms().saturating_sub(30_000);
         assert!(!verify_beacon(&expired, unix_time_ms()));
+        assert_eq!(
+            beacon_rejection_reason(&expired, unix_time_ms()),
+            Some("timestamp del anuncio vencido; revisa la hora del sistema")
+        );
     }
 
     #[test]
