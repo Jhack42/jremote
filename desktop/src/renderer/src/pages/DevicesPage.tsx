@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
-import type { Device, LanDevice, LocalDeviceInfo } from '../types'
+import type { Device, LanDevice, LanHost, LocalDeviceInfo } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
-import { DeviceOsIcon } from '../components/DeviceOsIcon'
 import { Icon } from '../components/Icon'
+import { isCurrentDevice } from '../services/deviceIdentity'
 
 interface DevicesPageProps {
   devices: Device[]
   lanDevices: LanDevice[]
+  lanHosts: LanHost[]
   localDevice: LocalDeviceInfo | null
   loading: boolean
   onConnect: (device: Device) => void
@@ -18,6 +19,7 @@ interface DevicesPageProps {
 export function DevicesPage({
   devices,
   lanDevices,
+  lanHosts,
   localDevice,
   loading,
   onConnect,
@@ -41,6 +43,10 @@ export function DevicesPage({
       }),
     [devices, filter, query]
   )
+  const visibleLanHosts = useMemo(() => {
+    const announcedIps = new Set(lanDevices.map((device) => device.ipAddress))
+    return lanHosts.filter((host) => !announcedIps.has(host.ipAddress))
+  }, [lanDevices, lanHosts])
 
   return (
     <div className="page-content subpage">
@@ -80,18 +86,22 @@ export function DevicesPage({
         {filtered.length} {filtered.length === 1 ? 'dispositivo' : 'dispositivos'}
       </div>
       {loading ? (
-        <div className="device-list">
-          <div className="skeleton device-skeleton" />
-          <div className="skeleton device-skeleton" />
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
+          <div className="aspect-square animate-pulse rounded-2xl bg-[var(--surface-raised)]" />
+          <div className="aspect-square animate-pulse rounded-2xl bg-[var(--surface-raised)]" />
         </div>
       ) : filtered.length ? (
-        <div className="device-list">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
           {filtered.map((device) => (
             <DeviceCard
               key={device.id}
               device={device}
+              variant="square"
+              localNetwork={
+                isCurrentDevice(device, localDevice) || isOnLocalNetwork(device, lanDevices)
+              }
               onCopyDiagnostic={
-                isLocalDevice(device, localDevice) && device.status !== 'online'
+                isCurrentDevice(device, localDevice) && device.status !== 'online'
                   ? () => onCopyDiagnostic(device)
                   : undefined
               }
@@ -112,8 +122,8 @@ export function DevicesPage({
       <div className="notice-banner">
         <Icon name="shield" size={17} />
         <span>
-          Los equipos LAN se detectan sin iniciar sesión. La conexión directa requiere autorización
-          explícita y aún no está habilitada.
+          El descubrimiento es pasivo: muestra anuncios JRemote y equipos presentes en la caché de
+          red local, sin sondear la subred. Ver un equipo no confirma que JRemote no esté instalado.
         </span>
       </div>
       <section className="content-section">
@@ -130,44 +140,31 @@ export function DevicesPage({
           </span>
         </div>
         {lanDevices.length ? (
-          <div className="device-list">
-            {lanDevices.map((device) => (
-              <article className="device-card" key={device.id}>
-                <DeviceOsIcon
-                  operatingSystem={device.operatingSystem}
-                  name={device.name}
-                  osVersion={device.osVersion}
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
+            {lanDevices.map((device) => {
+              const registeredDevice = findRegisteredDevice(device, devices)
+              return (
+                <DeviceCard
+                  key={device.id}
+                  variant="square"
+                  localNetwork
+                  wallpaperDeviceId={registeredDevice?.id}
+                  connectLabel="Próximamente"
+                  connectDisabled
+                  details={device.ipAddress}
+                  device={{
+                    id: device.fingerprint,
+                    name: device.name,
+                    operatingSystem: device.operatingSystem,
+                    osVersion: device.osVersion,
+                    status: device.status === 'online' ? 'online' : 'offline',
+                    lastSeen:
+                      device.status === 'online' ? 'Activo en la red local' : 'Fuera de línea',
+                    favorite: false
+                  }}
                 />
-                <div className="device-copy">
-                  <div className="device-name-row">
-                    <h3>{device.name}</h3>
-                    <span className="mini-demo">LAN</span>
-                  </div>
-                  <p>
-                    {device.osVersion ?? device.operatingSystem}{' '}
-                    <span className="separator-dot">·</span>{' '}
-                    {device.ipAddress}
-                  </p>
-                  <div className="device-status-line">
-                    <span
-                      className={`status-dot ${device.status === 'online' ? 'success' : 'muted'}`}
-                    />
-                    <span>
-                      {device.status === 'online' ? 'Activo en la red local' : 'Fuera de línea'}
-                    </span>
-                    <span className="separator-dot">·</span>
-                    <span>ID {device.fingerprint.slice(0, 12)}</span>
-                  </div>
-                </div>
-                <button
-                  className="button button-secondary device-connect"
-                  disabled
-                  title="La conexión LAN aún no está habilitada"
-                >
-                  Próximamente
-                </button>
-              </article>
-            ))}
+              )
+            })}
           </div>
         ) : (
           <div className="empty-panel compact-empty">
@@ -179,14 +176,75 @@ export function DevicesPage({
           </div>
         )}
       </section>
+      <section className="content-section">
+        <div className="section-heading">
+          <div>
+            <h2>Otros equipos detectados</h2>
+            <p>Equipos vistos en la caché local de red que no anunciaron JRemote.</p>
+          </div>
+          <span className="demo-mode">
+            <span className={`status-dot ${visibleLanHosts.length ? 'warning' : 'muted'}`} />
+            {visibleLanHosts.length} detectados
+          </span>
+        </div>
+        {visibleLanHosts.length ? (
+          <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
+            {visibleLanHosts.map((host) => (
+              <DeviceCard
+                key={host.id}
+                variant="square"
+                localNetwork
+                showWallpaper={false}
+                details={`MAC ${host.macAddress}`}
+                idLabel={host.ipAddress}
+                statusLabel="JRemote no detectado"
+                tag="SIN ANUNCIO JREMOTE"
+                device={{
+                  id: host.ipAddress,
+                  name: `Equipo ${host.ipAddress}`,
+                  operatingSystem: 'Unknown',
+                  status: 'busy',
+                  lastSeen: 'Encontrado en la caché de red local',
+                  favorite: false
+                }}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="empty-panel compact-empty">
+            <div className="empty-icon">
+              <Icon name="wifi" size={20} />
+            </div>
+            <strong>No hay otros equipos en la caché local</strong>
+            <span>El sistema solo puede mostrar equipos que ya haya visto en la red.</span>
+          </div>
+        )}
+      </section>
     </div>
   )
 }
 
-function isLocalDevice(device: Device, localDevice: LocalDeviceInfo | null): boolean {
-  if (!localDevice || device.operatingSystem !== localDevice.operatingSystem) return false
-  const localHostname = localDevice.name.trim().toLocaleLowerCase()
-  const backendHostname = device.hostname?.trim().toLocaleLowerCase()
-  const backendName = device.name.trim().toLocaleLowerCase()
-  return backendHostname ? backendHostname === localHostname : backendName === localHostname
+function isOnLocalNetwork(device: Device, lanDevices: LanDevice[]): boolean {
+  return lanDevices.some(
+    (lanDevice) => lanDevice.status === 'online' && matchesLanDevice(device, lanDevice)
+  )
+}
+
+function findRegisteredDevice(lanDevice: LanDevice, devices: Device[]): Device | undefined {
+  return devices.find((device) => matchesLanDevice(device, lanDevice))
+}
+
+function matchesLanDevice(device: Device, lanDevice: LanDevice): boolean {
+  if (lanDevice.registeredDeviceId) {
+    return device.id.toLowerCase() === lanDevice.registeredDeviceId.toLowerCase()
+  }
+  if (lanDevice.protocolVersion >= 3) return false
+  const lanName = normalizeDeviceName(lanDevice.name)
+  return [device.hostname, device.name].some(
+    (name) => name && normalizeDeviceName(name) === lanName
+  )
+}
+
+function normalizeDeviceName(name: string): string {
+  return name.trim().toLocaleLowerCase()
 }

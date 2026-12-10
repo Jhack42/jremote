@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Device, LocalDeviceInfo, PageId } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
 import { Icon } from '../components/Icon'
+import { findCurrentDevice, isCurrentDevice } from '../services/deviceIdentity'
 
 interface HomePageProps {
   devices: Device[]
@@ -32,6 +33,7 @@ export function HomePage({
 }: HomePageProps): React.JSX.Element {
   const [deviceId, setDeviceId] = useState('')
   const [validationError, setValidationError] = useState('')
+  const [localWallpaper, setLocalWallpaper] = useState<string | null>(null)
 
   const connect = (): void => {
     const normalized = deviceId.trim()
@@ -43,7 +45,59 @@ export function HomePage({
     onConnectId(normalized)
   }
 
-  const displayedDevices = devices.filter((device) => device.status === 'online').slice(0, 3)
+  const registeredLocalDevice = findCurrentDevice(devices, localDevice)
+  const displayedDevices = devices
+    .filter((device) => device.status === 'online' && !isCurrentDevice(device, localDevice))
+    .slice(0, 3)
+  const localCardDevice: Device = {
+    ...(registeredLocalDevice ?? {
+      id: localDevice?.id ?? 'local-pc',
+      name: localDevice?.name ?? 'Mi PC',
+      hostname: localDevice?.name,
+      operatingSystem: localDevice?.operatingSystem ?? 'Unknown',
+      osVersion: localDevice?.osVersion,
+      status: 'offline' as const,
+      lastSeen: 'Agente Rust no conectado',
+      favorite: false
+    }),
+    name: localDevice?.name ?? registeredLocalDevice?.name ?? 'Mi PC',
+    hostname: localDevice?.name ?? registeredLocalDevice?.hostname,
+    operatingSystem:
+      localDevice?.operatingSystem ?? registeredLocalDevice?.operatingSystem ?? 'Unknown',
+    osVersion: localDevice?.osVersion ?? registeredLocalDevice?.osVersion,
+    status:
+      registeredLocalDevice?.status ??
+      (localDevice?.agentStatus === 'connected'
+        ? 'online'
+        : localDevice?.agentStatus === 'starting'
+          ? 'busy'
+          : 'offline'),
+    lastSeen:
+      localDevice?.agentStatus === 'connected'
+        ? 'Agente Rust funcionando'
+        : 'Agente Rust no conectado',
+    favorite: false
+  }
+
+  useEffect(() => {
+    let active = true
+    if (!window.jremote || localDevice?.agentStatus !== 'connected') return
+
+    void window.jremote
+      .getLocalWallpaper()
+      .then((image) => {
+        if (active) setLocalWallpaper(image)
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          console.warn('[JRemote Desktop] No se pudo cargar el fondo de este equipo.', error)
+        }
+      })
+
+    return () => {
+      active = false
+    }
+  }, [localDevice?.agentStatus, localDevice?.id])
 
   return (
     <div className="page-content home-page">
@@ -125,82 +179,68 @@ export function HomePage({
         </div>
       </section>
 
-      <section className="local-device panel">
-        <div className="local-device-symbol">
-          <Icon name="laptop" size={21} />
-        </div>
-        <div className="local-device-info">
-          <div className="local-title-line">
-            <h2>Este dispositivo</h2>
-            <span className="local-label">ESTE EQUIPO</span>
-          </div>
-          <div className="local-meta">
-            <span>{localDevice?.name ?? 'Cargando dispositivo…'}</span>
-            <span className="separator-dot">·</span>
-            <span>{localDevice?.operatingSystem ?? '—'}</span>
-            <span className="separator-dot">·</span>
-            <span className="status-inline">
-              <span
-                className={`status-dot ${localDevice?.agentStatus === 'connected' ? 'success' : 'muted'}`}
-              />
-              {localDevice?.agentStatus === 'connected'
-                ? 'Agente Rust funcionando'
-                : localDevice?.agentStatus === 'starting'
-                  ? 'Iniciando agente Rust…'
-                  : localDevice?.agentStatus === 'error'
-                    ? 'Error en el agente Rust'
-                    : localDevice?.agentStatus === 'incompatible'
-                      ? 'Versión incompatible del agente'
-                      : 'Agente Rust no conectado'}
-            </span>
-          </div>
-          <p className="local-id-line">
-            ID JRemote <code>{localDevice?.id ?? 'Pendiente de agente'}</code>
-          </p>
-        </div>
-        <div className="local-device-actions">
-          <button className="button button-secondary" onClick={onCopyId}>
-            <Icon name={copied ? 'check' : 'copy'} size={15} /> {copied ? 'Copiado' : 'Copiar ID'}
-          </button>
-          <span className="microcopy">Identidad local estable para la red LAN</span>
-        </div>
-      </section>
-
       <section className="content-section">
         <div className="section-heading">
           <div>
             <h2>Mis dispositivos</h2>
-            <p>Equipos asociados a tu espacio</p>
+            <p>Este equipo y los equipos asociados a tu espacio</p>
           </div>
           <button className="text-button" onClick={() => onNavigate('devices')}>
             Ver todos <Icon name="chevron" size={14} />
           </button>
         </div>
-        {loading && devices.length === 0 ? (
-          <div className="device-list">
-            <div className="skeleton device-skeleton" />
-            <div className="skeleton device-skeleton" />
-          </div>
-        ) : displayedDevices.length > 0 ? (
-          <div className="device-list">
-            {displayedDevices.map((device) => (
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
+          <DeviceCard
+            device={localCardDevice}
+            variant="square"
+            localNetwork={localDevice?.agentStatus === 'connected'}
+            wallpaperOverride={localWallpaper}
+            idLabel={registeredLocalDevice?.id ?? 'No registrado'}
+            statusLabel={
+              registeredLocalDevice
+                ? registeredLocalDevice.status === 'online'
+                  ? 'En línea'
+                  : registeredLocalDevice.status === 'busy'
+                    ? 'Ocupado'
+                    : 'Desconectado'
+                : localDevice?.agentStatus === 'connected'
+                  ? 'Agente funcionando'
+                  : localDevice?.agentStatus === 'starting'
+                    ? 'Iniciando agente'
+                    : localDevice?.agentStatus === 'error'
+                      ? 'Error del agente'
+                      : localDevice?.agentStatus === 'incompatible'
+                        ? 'Versión incompatible'
+                        : 'Agente desconectado'
+            }
+            tag="MI PC"
+            copyConfirmed={copied && Boolean(registeredLocalDevice)}
+            onCopyId={registeredLocalDevice ? onCopyId : undefined}
+            onConnect={onConnectDevice}
+            connectDisabled={
+              !registeredLocalDevice ||
+              registeredLocalDevice.status !== 'online' ||
+              localDevice?.agentStatus !== 'connected'
+            }
+            connectLabel={registeredLocalDevice ? 'Conectar' : 'No registrado'}
+          />
+          {loading && devices.length === 0 ? (
+            <>
+              <div className="aspect-square animate-pulse rounded-2xl bg-[var(--surface-raised)]" />
+              <div className="aspect-square animate-pulse rounded-2xl bg-[var(--surface-raised)]" />
+            </>
+          ) : (
+            displayedDevices.map((device) => (
               <DeviceCard
                 key={device.id}
                 device={device}
+                variant="square"
                 onConnect={onConnectDevice}
                 onToggleFavorite={onToggleFavorite}
               />
-            ))}
-          </div>
-        ) : (
-          <div className="empty-panel compact-empty">
-            <div className="empty-icon">
-              <Icon name="monitor" size={20} />
-            </div>
-            <strong>Aún no hay dispositivos en línea</strong>
-            <span>Cuando conectes tus equipos aparecerán aquí.</span>
-          </div>
-        )}
+            ))
+          )}
+        </div>
       </section>
 
       <section className="content-section recent-section">

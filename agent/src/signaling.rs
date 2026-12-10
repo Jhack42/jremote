@@ -193,7 +193,7 @@ fn agent_environment_payload() -> Value {
     json!({
         "operatingSystem": operating_system,
         "osName": os_name,
-        "osVersion": sysinfo::System::long_os_version(),
+        "osVersion": sysinfo::System::os_version(),
         "sessionType": session_type
     })
 }
@@ -1581,7 +1581,12 @@ async fn exchange_wallpaper_channel(channel: Arc<dyn DataChannel>, session_id: S
                         value.get("type").and_then(Value::as_str) == Some("wallpaper-meta")
                             && value.get("version").and_then(Value::as_u64) == Some(1)
                     })
-                    .and_then(|value| value.get("deviceId").and_then(Value::as_str).map(str::to_owned))
+                    .and_then(|value| {
+                        value
+                            .get("deviceId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
                     .filter(|device_id| crate::wallpaper::is_device_id(device_id));
                 if source_device_id.is_none() {
                     warn!(
@@ -1593,7 +1598,10 @@ async fn exchange_wallpaper_channel(channel: Arc<dyn DataChannel>, session_id: S
             Some(DataChannelEvent::OnMessage(message)) => {
                 if message.data.len() > crate::wallpaper::MAX_WALLPAPER_BYTES {
                     source_device_id = None;
-                    warn!(session_id, "Se rechazó un wallpaper que supera el tamaño permitido.");
+                    warn!(
+                        session_id,
+                        "Se rechazó un wallpaper que supera el tamaño permitido."
+                    );
                     continue;
                 }
                 if let Some(device_id) = source_device_id.take()
@@ -1612,7 +1620,10 @@ async fn exchange_wallpaper_channel(channel: Arc<dyn DataChannel>, session_id: S
                 break;
             }
             Some(DataChannelEvent::OnError) => {
-                warn!(session_id, "El canal de intercambio de wallpaper informó un error.");
+                warn!(
+                    session_id,
+                    "El canal de intercambio de wallpaper informó un error."
+                );
                 break;
             }
             _ => {}

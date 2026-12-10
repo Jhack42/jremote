@@ -940,7 +940,10 @@ app.whenReady().then(async () => {
     void manager
       .setRemoteAccessAllowed(false)
       .catch((error: unknown) => {
-        console.error('[JRemote Desktop] No se pudo confirmar la revocación del acceso remoto.', error)
+        console.error(
+          '[JRemote Desktop] No se pudo confirmar la revocación del acceso remoto.',
+          error
+        )
       })
       .then(() => manager.stop())
       .catch((error: unknown) => {

@@ -19,9 +19,9 @@ mod remote_input_windows;
 mod session_state;
 pub mod signaling;
 pub mod system;
-pub mod wallpaper;
 #[cfg(target_os = "linux")]
 pub(crate) mod video;
+pub mod wallpaper;
 #[cfg(target_os = "windows")]
 mod windows_audio;
 
@@ -134,18 +134,26 @@ pub async fn run_with_ready(on_ready: impl FnOnce() + Send) -> Result<()> {
     prepare_runtime().await;
     let config = AgentConfig::load()?;
     let (_remote_access_sender, remote_access) = watch::channel(true);
-    run_with_config(config, on_ready, None, remote_access).await
+    run_with_config(config, on_ready, None, None, remote_access).await
 }
 
 pub(crate) async fn run_desktop_backend(
     server_url: &str,
     allow_insecure_remote_http: bool,
     backend_state_sender: mpsc::UnboundedSender<DesktopBackendState>,
+    registered_device_id_sender: watch::Sender<Option<String>>,
     remote_access: watch::Receiver<bool>,
     on_ready: impl FnOnce() + Send,
 ) -> Result<()> {
     let config = AgentConfig::load_with_server_url_policy(server_url, allow_insecure_remote_http)?;
-    run_with_config(config, on_ready, Some(backend_state_sender), remote_access).await
+    run_with_config(
+        config,
+        on_ready,
+        Some(backend_state_sender),
+        Some(registered_device_id_sender),
+        remote_access,
+    )
+    .await
 }
 
 pub(crate) async fn prepare_runtime() {
@@ -160,6 +168,7 @@ async fn run_with_config(
     config: AgentConfig,
     on_ready: impl FnOnce() + Send,
     backend_state_sender: Option<mpsc::UnboundedSender<DesktopBackendState>>,
+    registered_device_id_sender: Option<watch::Sender<Option<String>>>,
     remote_access: watch::Receiver<bool>,
 ) -> Result<()> {
     let token = Zeroizing::new(auth::load_token()?);
@@ -178,6 +187,7 @@ async fn run_with_config(
             token,
             config.clone(),
             backend_state_sender,
+            registered_device_id_sender,
             remote_access.clone()
         ),
         signaling::run(client, signaling_token, config, remote_access)

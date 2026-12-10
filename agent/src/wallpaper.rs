@@ -82,13 +82,10 @@ pub fn load_for_device(device_id: &str) -> Result<Option<Vec<u8>>, String> {
 
 pub fn is_device_id(value: &str) -> bool {
     (value.len() == 36
-        && value
-            .bytes()
-            .enumerate()
-            .all(|(index, byte)| match index {
-                8 | 13 | 18 | 23 => byte == b'-',
-                _ => byte.is_ascii_hexdigit(),
-            }))
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => byte.is_ascii_hexdigit(),
+        }))
         || (value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
@@ -131,14 +128,15 @@ fn local_wallpaper_path() -> Option<PathBuf> {
         ("org.cinnamon.desktop.background", "picture-uri"),
         ("org.mate.background", "picture-filename"),
     ] {
-        let output = std::process::Command::new("gsettings")
+        let Ok(output) = std::process::Command::new("gsettings")
             .args(["get", schema, key])
             .output()
-            .ok()?;
+        else {
+            continue;
+        };
         if output.status.success()
-            && let Some(path) = wallpaper_path_from_reference(
-                &String::from_utf8_lossy(&output.stdout),
-            )
+            && let Some(path) =
+                wallpaper_path_from_reference(&String::from_utf8_lossy(&output.stdout))
             && path.is_file()
         {
             return Some(path);
@@ -165,7 +163,10 @@ fn local_wallpaper_path() -> Option<PathBuf> {
         && let Some(path) = String::from_utf8_lossy(&output.stdout)
             .lines()
             .filter(|line| line.contains("last-image"))
-            .find_map(|line| line.split_once(':').and_then(|(_, value)| wallpaper_path_from_reference(value)))
+            .find_map(|line| {
+                line.split_once(':')
+                    .and_then(|(_, value)| wallpaper_path_from_reference(value))
+            })
         && path.is_file()
     {
         return Some(path);
@@ -209,7 +210,10 @@ fn local_wallpaper_path() -> Option<PathBuf> {
     if success == 0 {
         return None;
     }
-    let length = buffer.iter().position(|unit| *unit == 0).unwrap_or(buffer.len());
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
     (length > 0).then(|| PathBuf::from(OsString::from_wide(&buffer[..length])))
 }
 
@@ -255,6 +259,8 @@ fn set_private_file_permissions(_path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::{is_device_id, wallpaper_path_from_reference};
 
     #[test]

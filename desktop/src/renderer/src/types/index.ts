@@ -9,6 +9,7 @@ export type AgentEventType =
   | 'version'
   | 'device'
   | 'lan-device'
+  | 'lan-host'
   | 'connection'
   | 'capture'
   | 'diagnostic'
@@ -17,14 +18,9 @@ export type AgentEventType =
   | 'lan-status'
 
 export type BackendConnectionStatus = 'ONLINE' | 'CONNECTING' | 'OFFLINE' | 'SERVER_ERROR'
-export type DesktopBackendStatus =
-  | BackendConnectionStatus
-  | 'AUTHENTICATION_REQUIRED'
+export type DesktopBackendStatus = BackendConnectionStatus | 'AUTHENTICATION_REQUIRED'
 export type AgentAuthenticationStatus =
-  | 'CHECKING'
-  | 'REGISTERED'
-  | 'ENROLLMENT_REQUIRED'
-  | 'AUTHENTICATION_REQUIRED'
+  'CHECKING' | 'REGISTERED' | 'ENROLLMENT_REQUIRED' | 'AUTHENTICATION_REQUIRED'
 export type DeviceRegistrationStatus = 'UNKNOWN' | 'REGISTERED' | 'NOT_REGISTERED'
 export type LanDiscoveryStatus = 'CONNECTING' | 'ONLINE' | 'OFFLINE'
 
@@ -61,6 +57,13 @@ export interface LanDevice {
   lastSeenMs: number
   protocolVersion: number
   fingerprint: string
+  registeredDeviceId?: string | null
+}
+
+export interface LanHost {
+  id: string
+  ipAddress: string
+  macAddress: string
 }
 
 export interface AgentProcessState {

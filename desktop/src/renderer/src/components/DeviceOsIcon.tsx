@@ -8,6 +8,7 @@ interface DeviceOsIconProps {
   operatingSystem: Device['operatingSystem']
   name?: string
   osVersion?: string | null
+  className?: string
 }
 
 const osGlyph: Record<Device['operatingSystem'], string> = {
@@ -20,7 +21,8 @@ const osGlyph: Record<Device['operatingSystem'], string> = {
 export function DeviceOsIcon({
   operatingSystem,
   name = '',
-  osVersion
+  osVersion,
+  className = ''
 }: DeviceOsIconProps): React.JSX.Element {
   const details = `${name} ${osVersion ?? ''}`.toLowerCase()
   const image =
@@ -35,7 +37,10 @@ export function DeviceOsIcon({
         : null
 
   return (
-    <div className={`device-glyph ${operatingSystem.toLowerCase()}`} aria-hidden="true">
+    <div
+      className={`device-glyph ${operatingSystem.toLowerCase()} ${className}`}
+      aria-hidden="true"
+    >
       {image ? <img className="device-os-image" src={image} alt="" /> : osGlyph[operatingSystem]}
     </div>
   )

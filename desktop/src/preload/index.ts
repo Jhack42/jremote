@@ -25,8 +25,7 @@ const jremote = {
   getAgentState: () => ipcRenderer.invoke('jremote:agent-state'),
   startAgent: () => ipcRenderer.invoke('jremote:agent-start'),
   stopAgent: () => ipcRenderer.invoke('jremote:agent-stop'),
-  enrollAgent: (token: string): Promise<void> =>
-    ipcRenderer.invoke('jremote:agent-enroll', token),
+  enrollAgent: (token: string): Promise<void> => ipcRenderer.invoke('jremote:agent-enroll', token),
   setAgentRemoteAccess: (allowed: boolean): Promise<AgentProcessState> =>
     ipcRenderer.invoke('jremote:agent-remote-access-set', allowed),
   onAgentEvent: (listener: (event: AgentEvent) => void) => {

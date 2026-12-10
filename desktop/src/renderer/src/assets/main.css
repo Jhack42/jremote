@@ -1,4 +1,6 @@
 @import './base.css';
+@import 'tailwindcss/theme.css';
+@import 'tailwindcss/utilities.css';
 
 .auth-page {
   display: grid;
@@ -637,14 +639,6 @@ h1 {
 .inline-error {
   color: var(--danger) !important;
 }
-.local-device {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-top: 12px;
-  padding: 16px 18px;
-}
-.local-device-symbol,
 .activity-device-icon {
   display: grid;
   flex: 0 0 38px;
@@ -655,68 +649,13 @@ h1 {
   background: var(--surface-raised);
   color: var(--text-secondary);
 }
-.local-device-info {
-  flex: 1;
-  min-width: 0;
-}
-.local-title-line {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-}
-.local-title-line h2 {
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-}
-.local-label {
-  color: var(--text-muted);
-  font-size: 8px;
-  font-weight: 680;
-  letter-spacing: 0.8px;
-}
-.local-meta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 7px;
-  margin-top: 5px;
-  color: var(--text-secondary);
-  font-size: 10px;
-}
 .separator-dot {
   color: var(--text-muted);
 }
-.status-inline {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.local-id-line {
-  margin: 6px 0 0;
-  color: var(--text-muted);
-  font-size: 9px;
-}
-.local-id-line code,
 code {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   color: var(--text-secondary);
   font-size: 0.95em;
-}
-.local-id-line code {
-  margin-left: 5px;
-}
-.local-device-actions {
-  display: grid;
-  justify-items: end;
-  gap: 5px;
-}
-.local-device-actions .button {
-  min-height: 31px;
-}
-.microcopy {
-  color: var(--text-muted);
-  font-size: 8px;
 }
 .content-section {
   margin-top: 28px;

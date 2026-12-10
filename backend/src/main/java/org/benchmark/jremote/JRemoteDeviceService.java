@@ -57,7 +57,9 @@ public class JRemoteDeviceService {
                     .setMaxResults(1)
                     .getResultList();
             if (!existing.isEmpty()) {
-                return new Registration(existing.getFirst(), null, true);
+                JRemoteDevice device = existing.getFirst();
+                updateOperatingSystem(device, parsedOperatingSystem, osVersion);
+                return new Registration(device, null, true);
             }
             if (normalizedHostname != null) {
                 List<JRemoteDevice> legacy = entityManager.createQuery(
@@ -74,6 +76,7 @@ public class JRemoteDeviceService {
                     JRemoteDevice device = legacy.getFirst();
                     device.installationId = normalizedInstallationId;
                     device.updatedAt = Instant.now();
+                    updateOperatingSystem(device, parsedOperatingSystem, osVersion);
                     entityManager.flush();
                     return new Registration(device, null, true);
                 }
@@ -102,6 +105,23 @@ public class JRemoteDeviceService {
         entityManager.persist(device);
         entityManager.flush();
         return new Registration(device, credentialService.issue(device, "initial"), false);
+    }
+
+    private void updateOperatingSystem(
+            JRemoteDevice device,
+            JRemoteOperatingSystem operatingSystem,
+            String osVersion) {
+        String normalizedOsVersion = optionalText(
+                osVersion, 100, "La versión del sistema operativo no puede superar 100 caracteres");
+        if (normalizedOsVersion == null) {
+            return;
+        }
+        if (device.operatingSystem != operatingSystem
+                || !normalizedOsVersion.equals(device.osVersion)) {
+            device.operatingSystem = operatingSystem;
+            device.osVersion = normalizedOsVersion;
+            device.updatedAt = Instant.now();
+        }
     }
 
     private String normalizeInstallationId(String installationId) {

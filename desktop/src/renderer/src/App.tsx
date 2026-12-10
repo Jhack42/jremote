@@ -5,6 +5,7 @@ import type {
   DesktopBackendStatus,
   AgentProcessState,
   LanDevice,
+  LanHost,
   LocalDeviceInfo,
   PageId,
   RemoteSession,
@@ -20,6 +21,7 @@ import { connectionService } from './services'
 import { SignInPage } from './pages/SignInPage'
 import { SystemService } from './services/systemService'
 import { UpdateService } from './services/updateService'
+import { findCurrentDevice } from './services/deviceIdentity'
 import { HomePage } from './pages/HomePage'
 import { DevicesPage } from './pages/DevicesPage'
 import { LibraryPage } from './pages/LibraryPage'
@@ -90,6 +92,7 @@ function App(): React.JSX.Element {
   const [theme, setTheme] = useState<Theme>(readTheme)
   const [devices, setDevices] = useState<Device[]>([])
   const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
+  const [lanHosts, setLanHosts] = useState<LanHost[]>([])
   const [localDevice, setLocalDevice] = useState<LocalDeviceInfo | null>(null)
   const [agentState, setAgentState] = useState<AgentProcessState | null>(null)
   const [loadingDevices, setLoadingDevices] = useState(true)
@@ -334,6 +337,18 @@ function App(): React.JSX.Element {
         setLanDevices((current) => {
           const updated = current.filter((device) => device.id !== lanDevice.id)
           return [...updated, lanDevice].sort((left, right) => left.name.localeCompare(right.name))
+        })
+      } else if (event.type === 'lan-host' && lanDevice?.status === 'removed') {
+        const id = lanDevice.id
+        if (typeof id === 'string') {
+          setLanHosts((current) => current.filter((host) => host.id !== id))
+        }
+      } else if (event.type === 'lan-host' && isLanHost(lanDevice)) {
+        setLanHosts((current) => {
+          const updated = current.filter((host) => host.id !== lanDevice.id)
+          return [...updated, lanDevice].sort((left, right) =>
+            left.ipAddress.localeCompare(right.ipAddress)
+          )
         })
       }
     })
@@ -814,7 +829,7 @@ function App(): React.JSX.Element {
       ])
       setSession({
         ...createdSession,
-        sourceDeviceId: devices.find((device) => isCurrentDevice(device, localDevice))?.id ?? null
+        sourceDeviceId: findCurrentDevice(devices, localDevice)?.id ?? null
       })
       setAuthDevice(null)
     } catch (error) {
@@ -1029,12 +1044,18 @@ function App(): React.JSX.Element {
   }
 
   const copyLocalId = async (): Promise<void> => {
-    if (!localDevice?.id) {
-      notify('La identidad LAN de este equipo todavía no está disponible.', 'info')
+    const registeredDevice = findCurrentDevice(devices, localDevice)
+    if (!registeredDevice) {
+      notify(
+        localDevice?.id
+          ? 'Este equipo aún no está registrado; su identidad LAN no sirve para conexiones remotas.'
+          : 'El ID remoto de este equipo todavía no está disponible.',
+        'info'
+      )
       return
     }
     try {
-      await navigator.clipboard.writeText(localDevice.id)
+      await navigator.clipboard.writeText(registeredDevice.id)
       setCopied(true)
       window.setTimeout(() => setCopied(false), 1800)
     } catch {
@@ -1262,6 +1283,7 @@ function App(): React.JSX.Element {
           <DevicesPage
             devices={devices}
             lanDevices={lanDevices}
+            lanHosts={lanHosts}
             localDevice={localDevice}
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
@@ -1446,16 +1468,24 @@ function isLanDevice(
     typeof value.protocolVersion === 'number' &&
     Number.isInteger(value.protocolVersion) &&
     typeof value.fingerprint === 'string' &&
-    value.fingerprint === value.id
+    value.fingerprint === value.id &&
+    (value.registeredDeviceId === undefined ||
+      value.registeredDeviceId === null ||
+      typeof value.registeredDeviceId === 'string')
   )
 }
 
-function isCurrentDevice(device: Device, localDevice: LocalDeviceInfo | null): boolean {
-  if (!localDevice || device.operatingSystem !== localDevice.operatingSystem) return false
-  const localHostname = localDevice.name.trim().toLocaleLowerCase()
-  const backendHostname = device.hostname?.trim().toLocaleLowerCase()
-  const backendName = device.name.trim().toLocaleLowerCase()
-  return backendHostname ? backendHostname === localHostname : backendName === localHostname
+function isLanHost(
+  value: Record<string, unknown> | undefined
+): value is Record<string, unknown> & LanHost {
+  return (
+    typeof value?.id === 'string' &&
+    /^[\da-f]{2}(?::[\da-f]{2}){5}$/i.test(value.id) &&
+    value.id === value.macAddress &&
+    typeof value.ipAddress === 'string' &&
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value.ipAddress) &&
+    typeof value.macAddress === 'string'
+  )
 }
 
 export default App

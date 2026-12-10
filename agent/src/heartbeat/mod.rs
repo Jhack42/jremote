@@ -39,6 +39,7 @@ pub async fn run(client: ApiClient, token: Zeroizing<String>, config: AgentConfi
         config,
         Box::pin(shutdown_signal()),
         None,
+        None,
         remote_access,
     )
     .await
@@ -49,6 +50,7 @@ pub(crate) async fn run_with_backend_state(
     token: Zeroizing<String>,
     config: AgentConfig,
     backend_state_sender: Option<tokio::sync::mpsc::UnboundedSender<DesktopBackendState>>,
+    registered_device_id_sender: Option<tokio::sync::watch::Sender<Option<String>>>,
     remote_access: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     run_with_shutdown(
@@ -57,6 +59,7 @@ pub(crate) async fn run_with_backend_state(
         config,
         Box::pin(shutdown_signal()),
         backend_state_sender,
+        registered_device_id_sender,
         remote_access,
     )
     .await
@@ -68,6 +71,7 @@ async fn run_with_shutdown(
     config: AgentConfig,
     mut shutdown: Pin<Box<dyn Future<Output = Result<()>> + Send>>,
     backend_state_sender: Option<tokio::sync::mpsc::UnboundedSender<DesktopBackendState>>,
+    registered_device_id_sender: Option<tokio::sync::watch::Sender<Option<String>>>,
     mut remote_access: tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
     let interval = Duration::from_secs(config.heartbeat_interval_seconds);
@@ -99,7 +103,17 @@ async fn run_with_shutdown(
             }
             result = client.heartbeat(&token, status) => {
                 match result {
-                    Ok(()) => {
+                    Ok(device_public_id) => {
+                        if let Some(sender) = &registered_device_id_sender {
+                            let _ = sender.send_if_modified(|current| {
+                                if current.as_ref() == Some(&device_public_id) {
+                                    false
+                                } else {
+                                    *current = Some(device_public_id.clone());
+                                    true
+                                }
+                            });
+                        }
                         publish_backend_state(
                             &backend_state_sender,
                             DesktopBackendState::for_stored_credential(
@@ -126,6 +140,11 @@ async fn run_with_shutdown(
                         }
                     }
                     Err(error) if is_terminal(&error) => {
+                        if matches!(error, AgentError::Api(ApiError::CredentialRejected(_))) {
+                            if let Some(sender) = &registered_device_id_sender {
+                                sender.send_replace(None);
+                            }
+                        }
                         publish_backend_state(
                             &backend_state_sender,
                             if matches!(
@@ -259,7 +278,6 @@ mod tests {
 
     struct RecoverAfterOneFailure {
         requests: AtomicUsize,
-        shutdown: Mutex<Option<oneshot::Sender<()>>>,
     }
 
     struct EnableRemoteAccessAfterOfflineHeartbeat {
@@ -323,6 +341,7 @@ mod tests {
                 config,
                 shutdown,
                 None,
+                None,
                 remote_access,
             ),
         )
@@ -337,9 +356,6 @@ mod tests {
         fn respond(&self, _request: &Request) -> ResponseTemplate {
             if self.requests.fetch_add(1, Ordering::SeqCst) == 0 {
                 return ResponseTemplate::new(503);
-            }
-            if let Some(shutdown) = self.shutdown.lock().unwrap().take() {
-                let _ = shutdown.send(());
             }
             ResponseTemplate::new(200).set_body_json(json!({
                 "success": true,
@@ -358,7 +374,6 @@ mod tests {
             .and(path("/api/jremote/agent/heartbeat"))
             .respond_with(RecoverAfterOneFailure {
                 requests: AtomicUsize::new(0),
-                shutdown: Mutex::new(Some(shutdown_tx)),
             })
             .expect(2)
             .mount(&server)
@@ -373,21 +388,31 @@ mod tests {
             Ok(())
         });
         let (_remote_access_sender, remote_access) = tokio::sync::watch::channel(true);
+        let (registered_id_sender, mut registered_id_receiver) = tokio::sync::watch::channel(None);
 
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            run_with_shutdown(
-                client,
-                Zeroizing::new(TEST_TOKEN.to_owned()),
-                config,
-                shutdown,
-                None,
-                remote_access,
-            ),
-        )
-        .await
-        .expect("heartbeat loop should recover and stop")
-        .unwrap();
+        let heartbeat = tokio::spawn(run_with_shutdown(
+            client,
+            Zeroizing::new(TEST_TOKEN.to_owned()),
+            config,
+            shutdown,
+            None,
+            Some(registered_id_sender),
+            remote_access,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), registered_id_receiver.changed())
+            .await
+            .expect("heartbeat should recover and publish the registered ID")
+            .unwrap();
+        assert_eq!(
+            registered_id_receiver.borrow().as_deref(),
+            Some("f991ba5e-2a56-4ca7-bc52-bf4ea769c756")
+        );
+        shutdown_tx.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), heartbeat)
+            .await
+            .expect("heartbeat loop should stop after shutdown")
+            .unwrap()
+            .unwrap();
     }
 
     const TEST_TOKEN: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

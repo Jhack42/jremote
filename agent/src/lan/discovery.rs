@@ -14,12 +14,14 @@ use ring::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+use tokio::process::Command;
 use tokio::{
     net::UdpSocket,
-    sync::mpsc,
+    sync::{mpsc, watch},
     time::{MissedTickBehavior, interval},
 };
-use tracing::debug;
+use tracing::{debug, warn};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -36,7 +38,8 @@ const OFFLINE_RETENTION: Duration = Duration::from_secs(300);
 const BEACON_MAX_AGE: Duration = Duration::from_secs(20);
 const MAX_FUTURE_SKEW: Duration = Duration::from_secs(5);
 const MAX_DATAGRAM_SIZE: usize = 2048;
-const PROTOCOL_VERSION: u32 = 1;
+const NEIGHBOR_POLL_INTERVAL: Duration = Duration::from_secs(15);
+const PROTOCOL_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,8 +49,10 @@ struct DiscoveryPayload {
     public_key: String,
     name: String,
     operating_system: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     os_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registered_device_id: Option<String>,
     timestamp_ms: u64,
     nonce: String,
 }
@@ -83,6 +88,24 @@ struct LanDeviceEvent {
     last_seen_ms: u64,
     protocol_version: u32,
     fingerprint: String,
+    registered_device_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NeighborHost {
+    id: String,
+    ip_address: String,
+    mac_address: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LanHostEvent {
+    id: String,
+    ip_address: String,
+    mac_address: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
 }
 
 impl LanIdentity {
@@ -148,7 +171,11 @@ impl LanIdentity {
     }
 }
 
-pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) -> Result<()> {
+pub async fn run(
+    sender: mpsc::UnboundedSender<Value>,
+    identity: LanIdentity,
+    mut registered_device_id: watch::Receiver<Option<String>>,
+) -> Result<()> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))
         .await
         .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
@@ -173,6 +200,10 @@ pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) ->
     let mut peers = HashMap::<String, SeenDevice>::new();
     let mut ticker = interval(ANNOUNCE_INTERVAL);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut neighbor_ticker = interval(NEIGHBOR_POLL_INTERVAL);
+    neighbor_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let mut neighbors = HashMap::<String, NeighborHost>::new();
+    let mut last_neighbor_error = None::<String>;
     let mut buffer = [0_u8; MAX_DATAGRAM_SIZE];
 
     info_event(
@@ -186,11 +217,13 @@ pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) ->
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                let registered_device_id = registered_device_id.borrow().clone();
                 let beacon = create_beacon(
                     &identity,
                     &name,
                     &operating_system,
                     system.os_version.as_deref(),
+                    registered_device_id.as_deref(),
                 )?;
                 let bytes = serde_json::to_vec(&beacon)
                     .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
@@ -199,6 +232,30 @@ pub async fn run(sender: mpsc::UnboundedSender<Value>, identity: LanIdentity) ->
                     .await
                     .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
                 update_expired_peers(&mut peers, &sender);
+            }
+            changed = registered_device_id.changed() => {
+                if changed.is_err() {
+                    return Ok(());
+                }
+            }
+            _ = neighbor_ticker.tick() => {
+                match discover_neighbors().await {
+                    Ok(found) => {
+                        last_neighbor_error = None;
+                        publish_neighbor_changes(&mut neighbors, found, &sender);
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        if last_neighbor_error.as_deref() != Some(&message) {
+                            warn!(reason = %message, "No se pudo consultar la tabla local de vecinos.");
+                            info_event(
+                                &sender,
+                                format!("No se pudo consultar la tabla local de vecinos: {message}"),
+                            );
+                            last_neighbor_error = Some(message);
+                        }
+                    }
+                }
             }
             received = socket.recv_from(&mut buffer) => {
                 let (length, address) =
@@ -239,6 +296,7 @@ fn create_beacon(
     name: &str,
     operating_system: &str,
     os_version: Option<&str>,
+    registered_device_id: Option<&str>,
 ) -> Result<SignedBeacon> {
     let mut nonce = [0_u8; 16];
     SystemRandom::new()
@@ -251,6 +309,7 @@ fn create_beacon(
         name: name.to_owned(),
         operating_system: operating_system.to_owned(),
         os_version: os_version.map(str::to_owned),
+        registered_device_id: registered_device_id.map(str::to_owned),
         timestamp_ms: unix_time_ms(),
         nonce: URL_SAFE_NO_PAD.encode(nonce),
     };
@@ -262,7 +321,13 @@ fn create_beacon(
 
 fn verify_beacon(beacon: &SignedBeacon, now_ms: u64) -> bool {
     let payload = &beacon.payload;
-    if payload.protocol_version != PROTOCOL_VERSION
+    if !matches!(payload.protocol_version, 1..=PROTOCOL_VERSION)
+        || (payload.protocol_version == 1 && payload.os_version.is_some())
+        || (payload.protocol_version < 3 && payload.registered_device_id.is_some())
+        || payload
+            .registered_device_id
+            .as_deref()
+            .is_some_and(|id| !is_uuid(id))
         || payload.name.is_empty()
         || payload.name.len() > 128
         || payload.device_id.len() != 64
@@ -312,6 +377,7 @@ fn publish_peer(
         last_seen_ms: peer.payload.timestamp_ms,
         protocol_version: peer.payload.protocol_version,
         fingerprint: peer.payload.device_id.clone(),
+        registered_device_id: peer.payload.registered_device_id.clone(),
     };
     let _ = sender.send(json!({
         "type": "event",
@@ -340,6 +406,7 @@ fn update_expired_peers(
                 last_seen_ms: peer.payload.timestamp_ms,
                 protocol_version: peer.payload.protocol_version,
                 fingerprint: id.clone(),
+                registered_device_id: peer.payload.registered_device_id.clone(),
             };
             let _ = sender.send(json!({
                 "type": "event",
@@ -364,6 +431,166 @@ fn update_expired_peers(
             }
         }));
     }
+}
+
+async fn discover_neighbors() -> std::io::Result<Vec<NeighborHost>> {
+    #[cfg(target_os = "linux")]
+    {
+        let arp_table = fs::read_to_string("/proc/net/arp")?;
+        Ok(parse_linux_arp_table(&arp_table))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let output = Command::new("arp").arg("-a").output().await?;
+        if !output.status.success() {
+            return Err(std::io::Error::other("El comando arp terminó con error."));
+        }
+        Ok(parse_windows_arp_table(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let output = Command::new("arp").arg("-an").output().await?;
+        if !output.status.success() {
+            return Err(std::io::Error::other("El comando arp terminó con error."));
+        }
+        Ok(parse_macos_arp_table(&String::from_utf8_lossy(
+            &output.stdout,
+        )))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    {
+        Ok(Vec::new())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn parse_linux_arp_table(table: &str) -> Vec<NeighborHost> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let ip = columns.next()?;
+            let _hardware_type = columns.next()?;
+            let flags = u32::from_str_radix(columns.next()?.trim_start_matches("0x"), 16).ok()?;
+            let mac = columns.next()?;
+            if flags & 0x2 == 0 {
+                return None;
+            }
+            make_neighbor(ip, mac)
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn parse_windows_arp_table(table: &str) -> Vec<NeighborHost> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let ip = columns.next()?;
+            let mac = columns.next()?;
+            make_neighbor(ip, mac)
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_arp_table(table: &str) -> Vec<NeighborHost> {
+    table
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace();
+            let ip = columns.find_map(|column| column.strip_prefix('(')?.strip_suffix(')'))?;
+            columns.find(|column| *column == "at")?;
+            let mac = columns.next()?;
+            make_neighbor(ip, mac)
+        })
+        .collect()
+}
+
+fn make_neighbor(ip: &str, mac: &str) -> Option<NeighborHost> {
+    let ip_address = ip.parse::<Ipv4Addr>().ok()?;
+    if ip_address.is_unspecified() || ip_address.is_loopback() || ip_address.is_multicast() {
+        return None;
+    }
+    let mac_address = normalize_mac(mac)?;
+    Some(NeighborHost {
+        id: mac_address.clone(),
+        ip_address: ip_address.to_string(),
+        mac_address,
+    })
+}
+
+fn normalize_mac(mac: &str) -> Option<String> {
+    let normalized = mac.replace('-', ":").to_ascii_lowercase();
+    let bytes = normalized
+        .split(':')
+        .map(|part| u8::from_str_radix(part, 16))
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .ok()?;
+    if bytes.len() != 6 || bytes.iter().all(|byte| *byte == 0) || bytes[0] & 1 != 0 {
+        return None;
+    }
+    Some(normalized)
+}
+
+fn publish_neighbor_changes(
+    current: &mut HashMap<String, NeighborHost>,
+    found: Vec<NeighborHost>,
+    sender: &mpsc::UnboundedSender<Value>,
+) {
+    let found = found
+        .into_iter()
+        .map(|host| (host.id.clone(), host))
+        .collect::<HashMap<_, _>>();
+    for (id, host) in &found {
+        if current.get(id) != Some(host) {
+            let _ = sender.send(json!({
+                "type": "event",
+                "event": "lan-host",
+                "timestamp": unix_time_ms().to_string(),
+                "data": LanHostEvent {
+                    id: host.id.clone(),
+                    ip_address: host.ip_address.clone(),
+                    mac_address: host.mac_address.clone(),
+                    status: None,
+                }
+            }));
+        }
+    }
+    for (id, host) in current.iter() {
+        if !found.contains_key(id) {
+            let _ = sender.send(json!({
+                "type": "event",
+                "event": "lan-host",
+                "timestamp": unix_time_ms().to_string(),
+                "data": LanHostEvent {
+                    id: host.id.clone(),
+                    ip_address: host.ip_address.clone(),
+                    mac_address: host.mac_address.clone(),
+                    status: Some("removed"),
+                }
+            }));
+        }
+    }
+    *current = found;
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn info_event(sender: &mpsc::UnboundedSender<Value>, message: String) {
@@ -458,24 +685,27 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DiscoveryPayload, SignedBeacon, fingerprint, unix_time_ms, verify_beacon};
+    use super::{
+        DiscoveryPayload, PROTOCOL_VERSION, SignedBeacon, fingerprint, unix_time_ms, verify_beacon,
+    };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::{
         rand::SystemRandom,
         signature::{Ed25519KeyPair, KeyPair},
     };
 
-    fn signed_beacon() -> SignedBeacon {
+    fn signed_beacon_with_registered_id(registered_device_id: &str) -> SignedBeacon {
         let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("key generation");
         let key_pair = Ed25519KeyPair::from_pkcs8(key.as_ref()).expect("key parsing");
         let public_key = key_pair.public_key().as_ref();
         let payload = DiscoveryPayload {
-            protocol_version: 1,
+            protocol_version: PROTOCOL_VERSION,
             device_id: fingerprint(public_key),
             public_key: URL_SAFE_NO_PAD.encode(public_key),
             name: "test-device".to_owned(),
             operating_system: "Linux".to_owned(),
             os_version: Some("Linux (Ubuntu 24.04)".to_owned()),
+            registered_device_id: Some(registered_device_id.to_owned()),
             timestamp_ms: unix_time_ms(),
             nonce: URL_SAFE_NO_PAD.encode([7_u8; 16]),
         };
@@ -484,6 +714,10 @@ mod tests {
             signature: URL_SAFE_NO_PAD.encode(key_pair.sign(&bytes).as_ref()),
             payload,
         }
+    }
+
+    fn signed_beacon() -> SignedBeacon {
+        signed_beacon_with_registered_id("550e8400-e29b-41d4-a716-446655440000")
     }
 
     #[test]
@@ -501,5 +735,55 @@ mod tests {
         let mut expired = signed_beacon();
         expired.payload.timestamp_ms = unix_time_ms().saturating_sub(30_000);
         assert!(!verify_beacon(&expired, unix_time_ms()));
+    }
+
+    #[test]
+    fn rejects_invalid_registered_device_ids() {
+        let beacon = signed_beacon_with_registered_id("not-a-uuid");
+        assert!(!verify_beacon(&beacon, unix_time_ms()));
+    }
+
+    #[test]
+    fn validates_public_uuid_format() {
+        assert!(super::is_uuid("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!super::is_uuid("550e8400e29b41d4a716446655440000"));
+    }
+
+    #[test]
+    fn rejects_invalid_and_multicast_neighbor_addresses() {
+        assert!(super::make_neighbor("192.168.1.20", "00-11-22-33-44-55").is_some());
+        assert!(super::make_neighbor("192.168.1.20", "01:11:22:33:44:55").is_none());
+        assert!(super::make_neighbor("224.0.0.1", "00:11:22:33:44:55").is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_only_complete_linux_arp_neighbors() {
+        let table = "IP address HW type Flags HW address Mask Device\n\
+                     192.168.1.20 0x1 0x2 00:11:22:33:44:55 * wlan0\n\
+                     192.168.1.21 0x1 0x0 00:11:22:33:44:66 * wlan0\n";
+        let hosts = super::parse_linux_arp_table(table);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].ip_address, "192.168.1.20");
+    }
+
+    #[test]
+    fn parses_windows_arp_rows_and_skips_broadcast_entries() {
+        let table = "Interface: 192.168.1.10 --- 0x7\n\
+                     Internet Address      Physical Address      Type\n\
+                     192.168.1.20           00-11-22-33-44-55     dynamic\n\
+                     255.255.255.255        ff-ff-ff-ff-ff-ff     static\n";
+        let hosts = super::parse_windows_arp_table(table);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].mac_address, "00:11:22:33:44:55");
+    }
+
+    #[test]
+    fn parses_macos_arp_rows_with_leading_hostnames() {
+        let table = "? (192.168.1.20) at 00:11:22:33:44:55 on en0\n\
+                     ? (192.168.1.21) at (incomplete) on en0\n";
+        let hosts = super::parse_macos_arp_table(table);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].ip_address, "192.168.1.20");
     }
 }

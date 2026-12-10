@@ -139,7 +139,7 @@ impl ApiClient {
             .map_err(|_| ApiError::InvalidResponse.into())
     }
 
-    pub async fn heartbeat(&self, token: &str, status: HeartbeatStatus) -> Result<()> {
+    pub async fn heartbeat(&self, token: &str, status: HeartbeatStatus) -> Result<String> {
         let response = self
             .client
             .post(self.heartbeat_url.clone())
@@ -165,13 +165,13 @@ impl ApiClient {
             .map_err(|_| ApiError::InvalidResponse)?;
         let expected_status = status.as_str();
         if !response.success
-            || response.device_public_id.is_empty()
+            || !is_uuid(&response.device_public_id)
             || response.status != expected_status
             || response.last_seen_at.is_empty()
         {
             return Err(ApiError::InvalidResponse.into());
         }
-        Ok(())
+        Ok(response.device_public_id)
     }
 }
 

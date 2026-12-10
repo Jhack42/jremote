@@ -17,13 +17,14 @@ use crate::{
     api::ApiError, error::AgentError, system::SystemInfo,
 };
 
-const PROTOCOL_VERSION: u32 = 2;
+const PROTOCOL_VERSION: u32 = 3;
 
 pub async fn run() -> crate::error::Result<()> {
     crate::prepare_runtime().await;
     let (sender, mut messages) = mpsc::unbounded_channel::<Value>();
     let initialized = Arc::new(AtomicBool::new(false));
     let (remote_access_sender, remote_access_receiver) = watch::channel(false);
+    let (registered_device_id_sender, registered_device_id_receiver) = watch::channel(None);
     let development_mode = std::env::var("JREMOTE_DEVELOPMENT_MODE").as_deref() == Ok("true");
     let allow_insecure_remote_http =
         development_mode || std::env::var("JREMOTE_ALLOW_INSECURE_HTTP").as_deref() == Ok("true");
@@ -128,6 +129,7 @@ pub async fn run() -> crate::error::Result<()> {
             sender.clone(),
             url.clone(),
             allow_insecure_remote_http,
+            registered_device_id_sender.clone(),
             remote_access_receiver.clone(),
         )
     });
@@ -135,7 +137,13 @@ pub async fn run() -> crate::error::Result<()> {
     if let Some(identity) = lan_identity {
         let lan_sender = sender.clone();
         tokio::spawn(async move {
-            if let Err(error) = crate::lan::discovery::run(lan_sender.clone(), identity).await {
+            if let Err(error) = crate::lan::discovery::run(
+                lan_sender.clone(),
+                identity,
+                registered_device_id_receiver,
+            )
+            .await
+            {
                 emit_lan_status(&lan_sender, "OFFLINE");
                 emit(
                     &lan_sender,
@@ -201,6 +209,7 @@ pub async fn run() -> crate::error::Result<()> {
                                     sender.clone(),
                                     url.clone(),
                                     allow_insecure_remote_http,
+                                    registered_device_id_sender.clone(),
                                     remote_access_receiver.clone(),
                                 ));
                             }
@@ -236,6 +245,7 @@ fn start_backend_task(
     sender: mpsc::UnboundedSender<Value>,
     backend_url: String,
     allow_insecure_remote_http: bool,
+    registered_device_id_sender: watch::Sender<Option<String>>,
     remote_access: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -251,6 +261,7 @@ fn start_backend_task(
             &backend_url,
             allow_insecure_remote_http,
             state_sender,
+            registered_device_id_sender,
             remote_access,
             || {},
         )
@@ -456,8 +467,11 @@ fn handle_request(
     };
 
     let mut blocked_active_sessions = None;
-    let response: std::result::Result<Value, String> =
-        if request.get("type").and_then(Value::as_str) != Some("request") {
+    let response: std::result::Result<Value, String> = if request
+        .get("type")
+        .and_then(Value::as_str)
+        != Some("request")
+    {
         Err("El tipo de solicitud no es válido.".to_owned())
     } else {
         match request.get("command").and_then(Value::as_str) {
@@ -497,18 +511,14 @@ fn handle_request(
                     _ => Err("La solicitud de guardado de fondo no es válida.".to_owned()),
                 }
             }
-            Some("wallpaper-load") => {
-                match request.get("deviceId").and_then(Value::as_str) {
-                    Some(device_id) => crate::wallpaper::load_for_device(device_id).map(
-                        |wallpaper| {
-                            json!({
-                                "jpegBase64": wallpaper.map(|jpeg| STANDARD.encode(jpeg))
-                            })
-                        },
-                    ),
-                    None => Err("El identificador del equipo no es válido.".to_owned()),
-                }
-            }
+            Some("wallpaper-load") => match request.get("deviceId").and_then(Value::as_str) {
+                Some(device_id) => crate::wallpaper::load_for_device(device_id).map(|wallpaper| {
+                    json!({
+                        "jpegBase64": wallpaper.map(|jpeg| STANDARD.encode(jpeg))
+                    })
+                }),
+                None => Err("El identificador del equipo no es válido.".to_owned()),
+            },
             Some("set-remote-access") => {
                 match request.get("remoteAccessAllowed").and_then(Value::as_bool) {
                     Some(allowed) => {
@@ -528,7 +538,10 @@ fn handle_request(
                     })),
                     Err(active_session_count) => {
                         blocked_active_sessions = Some(active_session_count);
-                        Err("Hay sesiones remotas activas. Confirma su cierre antes de continuar.".to_owned())
+                        Err(
+                            "Hay sesiones remotas activas. Confirma su cierre antes de continuar."
+                                .to_owned(),
+                        )
                     }
                 }
             }
@@ -603,7 +616,7 @@ mod tests {
         );
         assert_eq!(version["type"], "response");
         assert_eq!(version["id"], "v1");
-        assert_eq!(version["result"]["protocolVersion"], 2);
+        assert_eq!(version["result"]["protocolVersion"], 3);
         assert_eq!(version["result"]["version"], env!("CARGO_PKG_VERSION"));
 
         let status = handle_request(

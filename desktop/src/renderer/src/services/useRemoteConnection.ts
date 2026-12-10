@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { WebRtcSession } from './webrtc/session'
 import { WebSocketSignalingTransport } from './webrtc/websocket-signaling'
 import { connectionsService } from './backendApi'
+import { notifyWallpaperUpdated } from './wallpaperEvents'
 import type { RemoteSession } from '../types'
 
 const screenChannelLabel = 'jremote-screen-v1'
@@ -454,35 +455,6 @@ export function useRemoteConnection(
           )
         }
       }
-
-      function decodeBase64(value: string): Uint8Array | null {
-        if (
-          value.length > Math.ceil((maxWallpaperBytes * 4) / 3) ||
-          !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
-        ) {
-          return null
-        }
-        const binary = window.atob(value)
-        return Uint8Array.from(binary, (character) => character.charCodeAt(0))
-      }
-
-      function encodeBase64(bytes: Uint8Array): string {
-        let binary = ''
-        for (let offset = 0; offset < bytes.length; offset += 0x8000) {
-          binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
-        }
-        return window.btoa(binary)
-      }
-
-      function isValidWallpaper(bytes: Uint8Array): boolean {
-        return (
-          bytes.length >= 3 &&
-          bytes.length <= maxWallpaperBytes &&
-          bytes[0] === 0xff &&
-          bytes[1] === 0xd8 &&
-          bytes[2] === 0xff
-        )
-      }
     },
     [clearVideoReconfigurationTimeout, onError]
   )
@@ -652,7 +624,9 @@ export function useRemoteConnection(
               deviceId: session.sourceDeviceId
             })
           )
-          channel.send(jpeg)
+          const jpegBuffer = new ArrayBuffer(jpeg.byteLength)
+          new Uint8Array(jpegBuffer).set(jpeg)
+          channel.send(jpegBuffer)
         }
         const receiveWallpaper = async (data: unknown): Promise<void> => {
           const buffer =
@@ -666,7 +640,11 @@ export function useRemoteConnection(
             return
           }
           if (!window.jremote) return
-          await window.jremote.saveWallpaper(session.device.id, encodeBase64(new Uint8Array(buffer)))
+          await window.jremote.saveWallpaper(
+            session.device.id,
+            encodeBase64(new Uint8Array(buffer))
+          )
+          notifyWallpaperUpdated(session.device.id)
           console.info(`[JRemote Desktop] Se guardó el fondo de ${session.device.name}.`)
         }
         channel.addEventListener('open', () => {
@@ -1177,7 +1155,16 @@ export function useRemoteConnection(
       currentFrameUrl.current = null
       setFrameUrl(null)
     }
-  }, [clearVideoReconfigurationTimeout, markVideoFramePresented, session.id, onError, retryVersion])
+  }, [
+    clearVideoReconfigurationTimeout,
+    markVideoFramePresented,
+    session.device.id,
+    session.device.name,
+    session.id,
+    session.sourceDeviceId,
+    onError,
+    retryVersion
+  ])
 
   const sendRemoteInput = useCallback(
     (action: string, fields: Record<string, string | number | boolean> = {}): boolean => {
@@ -1334,4 +1321,33 @@ export function useRemoteConnection(
     sendPointerScroll,
     sendKey
   }
+}
+
+function decodeBase64(value: string): Uint8Array | null {
+  if (
+    value.length > Math.ceil((maxWallpaperBytes * 4) / 3) ||
+    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
+  ) {
+    return null
+  }
+  const binary = window.atob(value)
+  return Uint8Array.from(binary, (character) => character.charCodeAt(0))
+}
+
+function encodeBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return window.btoa(binary)
+}
+
+function isValidWallpaper(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 3 &&
+    bytes.length <= maxWallpaperBytes &&
+    bytes[0] === 0xff &&
+    bytes[1] === 0xd8 &&
+    bytes[2] === 0xff
+  )
 }
