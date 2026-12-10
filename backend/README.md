@@ -67,7 +67,7 @@ From `backend/`, start Quarkus in dev mode:
 ```
 
 The helper `bash run-with-env.sh` runs the same Quarkus dev task. Quarkus Dev UI
-is available at <http://localhost:9011/q/dev/>.
+is available at <http://localhost:9035/q/dev/>.
 
 The server binds to `0.0.0.0` so other devices on the trusted local network can
 reach it. Do not forward the dev server to the public internet. If a frontend
@@ -92,10 +92,10 @@ For the JVM container image, build and run it from `backend/` after filling
 
 ```shell
 docker build -f src/main/docker/Dockerfile.jvm -t jremote-backend .
-docker run --rm -p 9011:9011 --env-file .env jremote-backend
+docker run --rm -p 9035:9035 --env-file .env jremote-backend
 ```
 
-The Dockerfiles use port `9011`, matching `application.properties`; there is no
+The Dockerfiles use port `9035`, matching `application.properties`; there is no
 Compose configuration or bundled PostgreSQL service. `.dockerignore` excludes
 local secrets and configuration files from the build context.
 
@@ -103,7 +103,7 @@ To check the health endpoint's HTTP response without printing its diagnostic
 body:
 
 ```shell
-curl -sS -o /dev/null -w '%{http_code}\n' http://localhost:9011/api/health/connections
+curl -sS -o /dev/null -w '%{http_code}\n' http://localhost:9035/api/health/connections
 ```
 
 That endpoint performs read-only database counts and network checks to the
@@ -112,7 +112,7 @@ To check that the database and SMTP checks report connected without printing
 other diagnostic data, use:
 
 ```shell
-curl -fsS http://localhost:9011/api/health/connections \
+curl -fsS http://localhost:9035/api/health/connections \
   | jq -r '.checks[] | select(.name == "PostgreSQL" or .name == "SMTP") | "\(.name): \(.status)"'
 ```
 
@@ -120,9 +120,9 @@ Unauthenticated auth check should return HTTP 200 with `authenticated: false`;
 the device API must reject a request without a session:
 
 ```shell
-curl -sS http://localhost:9011/api/auth/check \
+curl -sS http://localhost:9035/api/auth/check \
   | jq -r '"authenticated: \(.authenticated)"'
-curl -sS -o /dev/null -w '%{http_code}\n' http://localhost:9011/api/jremote/devices
+curl -sS -o /dev/null -w '%{http_code}\n' http://localhost:9035/api/jremote/devices
 ```
 
 The expected device API status is `401`. A successful connection-health check
@@ -231,7 +231,7 @@ Do not use wildcard origins with credentialed cookies.
 ## Application configuration
 
 The Spring `application.yml` settings have been translated to Quarkus
-properties in `src/main/resources/application.properties`. The HTTP server listens on port `9011` and accepts request bodies up to `5G`,
+properties in `src/main/resources/application.properties`. The HTTP server listens on port `9035` and accepts request bodies up to `5G`,
 matching the Spring multipart upload limit. Quarkus does not use Tomcat's
 `max-swallow-size` setting.
 
@@ -277,7 +277,7 @@ argument, file, log, or chat.
 2. In another terminal, start Next.js from `web/`:
 
    ```shell
-   NEXT_PUBLIC_API_URL=http://localhost:9011 pnpm dev
+   NEXT_PUBLIC_API_URL=http://localhost:9035 pnpm dev
    ```
 
 3. Sign in to the local web app with a test account, register a device, and
@@ -286,7 +286,7 @@ argument, file, log, or chat.
    the hidden interactive prompt:
 
    ```shell
-   cargo run -- enroll --server-url http://localhost:9011
+   cargo run -- enroll --server-url http://localhost:9035
    ```
 
    On Linux, use the same OS account with an unlocked Secret Service keyring
@@ -303,7 +303,7 @@ argument, file, log, or chat.
    refresh the device list and confirm `OFFLINE`.
 
 The equivalent Windows commands are `cargo run -- enroll --server-url
-http://localhost:9011` and `cargo run -- run` from PowerShell in `agent/`.
+http://localhost:9035` and `cargo run -- run` from PowerShell in `agent/`.
 No device is created automatically by the backend or this documentation.
 
 ## Remote screen sessions

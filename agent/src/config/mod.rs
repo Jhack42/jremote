@@ -237,8 +237,8 @@ mod tests {
             "https://remote.example"
         );
         assert_eq!(
-            validate_server_url("http://localhost:9011").unwrap(),
-            "http://localhost:9011"
+            validate_server_url("http://localhost:9035").unwrap(),
+            "http://localhost:9035"
         );
     }
 
@@ -253,11 +253,11 @@ mod tests {
     #[test]
     fn permits_remote_http_only_with_explicit_policy() {
         assert_eq!(
-            validate_server_url_with_policy("http://192.168.1.100:9011", true).unwrap(),
-            "http://192.168.1.100:9011"
+            validate_server_url_with_policy("http://192.168.1.100:9035", true).unwrap(),
+            "http://192.168.1.100:9035"
         );
-        assert!(validate_server_url_with_policy("http://192.168.1.100:9011", false).is_err());
-        assert!(validate_server_url("http://192.168.1.100:9011").is_err());
+        assert!(validate_server_url_with_policy("http://192.168.1.100:9035", false).is_err());
+        assert!(validate_server_url("http://192.168.1.100:9035").is_err());
     }
 
     #[test]

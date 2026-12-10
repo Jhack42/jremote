@@ -40,7 +40,7 @@ services:
       AUTH_FRONTEND_ORIGIN: ${AUTH_FRONTEND_ORIGIN:-http://localhost:8080}
       AUTH_DEV_EXPOSE_TOKENS: ${AUTH_DEV_EXPOSE_TOKENS:-false}
     expose:
-      - "9011"
+      - "9035"
     networks:
       - app
     depends_on:

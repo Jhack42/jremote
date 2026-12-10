@@ -11,6 +11,6 @@ hostname -I
 # Si la IP cambia, actualiza allowedDevOrigins en next.config.ts y reinicia Next.
 
 # En .env.local, configurar la API con la IP del equipo que ejecuta Quarkus:
-# NEXT_PUBLIC_API_URL=http://<IP-LAN-del-equipo-Quarkus>:9011
+# NEXT_PUBLIC_API_URL=http://<IP-LAN-del-equipo-Quarkus>:9035
 # Quarkus debe permitir el origen http://<IP-LAN-de-este-equipo>:3000
 # en AUTH_CORS_ORIGINS y AUTH_FRONTEND_ORIGIN.

@@ -16,7 +16,7 @@ COPY --from=build --chown=185 /workspace/backend/build/quarkus-app/*.jar /deploy
 COPY --from=build --chown=185 /workspace/backend/build/quarkus-app/app/ /deployments/app/
 COPY --from=build --chown=185 /workspace/backend/build/quarkus-app/quarkus/ /deployments/quarkus/
 
-EXPOSE 9011
+EXPOSE 9035
 USER 185
 ENV JAVA_OPTS_APPEND="-Dquarkus.http.host=0.0.0.0 -Djava.util.logging.manager=org.jboss.logmanager.LogManager"
 ENV JAVA_APP_JAR="/deployments/quarkus-run.jar"

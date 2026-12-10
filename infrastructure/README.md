@@ -71,7 +71,7 @@ docker compose --project-directory . --env-file .env \
 ```
 
 The backend waits for PostgreSQL's `pg_isready` health check. Only Nginx
-publishes a host port. It routes `/api/` to Quarkus on port `9011` and other
+publishes a host port. It routes `/api/` to Quarkus on port `9035` and other
 paths to Next.js on port `3000`. Its WebSocket upgrade headers are ready for
 future signaling; no signaling service is implemented yet.
 

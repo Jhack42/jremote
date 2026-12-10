@@ -1,6 +1,6 @@
-jhack@jhack-NUC11TNKi5:~/Documentos/Proyecto/anidesk/jremote/agent$ cargo run -- enroll --server-url http://localhost:9011
+jhack@jhack-NUC11TNKi5:~/Documentos/Proyecto/anidesk/jremote/agent$ cargo run -- enroll --server-url http://localhost:9035
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.10s
-     Running `target/debug/jremote-agent enroll --server-url 'http://localhost:9011'`
+     Running `target/debug/jremote-agent enroll --server-url 'http://localhost:9035'`
 Credencial inicial del agente: {aqui puse la contra generada por nextjs al registrar nuevo dispositivo}
 2026-12-05T01:43:37.078592Z  INFO Dispositivo autenticado y credencial guardada en el almacén seguro del sistema.
 2026-12-05T01:43:37.078695Z  INFO Vinculación completada. Ejecuta `jremote-agent run` para mantener el dispositivo online.

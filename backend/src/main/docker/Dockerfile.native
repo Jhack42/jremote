@@ -11,7 +11,7 @@
 #
 # Then run the container using:
 #
-# docker run -i --rm -p 9011:9011 quarkus/quarkus-java-native
+# docker run -i --rm -p 9035:9035 quarkus/quarkus-java-native
 #
 # The ` registry.access.redhat.com/ubi10/ubi-minimal:10.3` base image is based on UBI 9.
 # To use UBI 8, switch to `quay.io/ubi8/ubi-minimal:8.10`.
@@ -23,7 +23,7 @@ RUN chown 1001 /work \
     && chown 1001:root /work
 COPY --chown=1001:root --chmod=0755 build/*-runner /work/application
 
-EXPOSE 9011
+EXPOSE 9035
 USER 1001
 
 ENTRYPOINT ["./application", "-Dquarkus.http.host=0.0.0.0"]

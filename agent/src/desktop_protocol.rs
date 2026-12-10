@@ -815,7 +815,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enrollment_protocol_rejects_invalid_credentials_before_saving_them() {
+    async fn enrollment_protoc9035ejects_invalid_credentials_before_saving_them() {
         let response = super::handle_enrollment_request(
             r#"{"type":"request","id":"enroll1","command":"enroll","token":"invalid"}"#,
             "http://localhost:9011",
