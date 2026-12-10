@@ -951,20 +951,18 @@ fn publish_neighbor_changes(
         .into_iter()
         .map(|host| (host.id.clone(), host))
         .collect::<HashMap<_, _>>();
-    for (id, host) in &found {
-        if current.get(id) != Some(host) {
-            let _ = sender.send(json!({
-                "type": "event",
-                "event": "lan-host",
-                "timestamp": unix_time_ms().to_string(),
-                "data": LanHostEvent {
-                    id: host.id.clone(),
-                    ip_address: host.ip_address.clone(),
-                    mac_address: host.mac_address.clone(),
-                    status: None,
-                }
-            }));
-        }
+    for host in found.values() {
+        let _ = sender.send(json!({
+            "type": "event",
+            "event": "lan-host",
+            "timestamp": unix_time_ms().to_string(),
+            "data": LanHostEvent {
+                id: host.id.clone(),
+                ip_address: host.ip_address.clone(),
+                mac_address: host.mac_address.clone(),
+                status: None,
+            }
+        }));
     }
     for (id, host) in current.iter() {
         if !found.contains_key(id) {
@@ -1098,7 +1096,7 @@ mod tests {
         rand::SystemRandom,
         signature::{Ed25519KeyPair, KeyPair},
     };
-    use std::net::Ipv4Addr;
+    use std::{collections::HashMap, net::Ipv4Addr};
 
     fn signed_beacon_with_registered_id(registered_device_id: &str) -> SignedBeacon {
         let key = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).expect("key generation");
@@ -1207,6 +1205,25 @@ mod tests {
             discovery_targets(&neighbors, &interfaces),
             vec![Ipv4Addr::new(192, 168, 1, 20)]
         );
+    }
+
+    #[tokio::test]
+    async fn republishes_known_neighbors_for_late_desktop_subscribers() {
+        let (sender, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let host = NeighborHost {
+            id: "00:11:22:33:44:55".to_owned(),
+            ip_address: "192.168.1.20".to_owned(),
+            mac_address: "00:11:22:33:44:55".to_owned(),
+        };
+        let mut current = HashMap::new();
+
+        super::publish_neighbor_changes(&mut current, vec![host.clone()], &sender);
+        let _ = events.try_recv().expect("initial neighbor event");
+        super::publish_neighbor_changes(&mut current, vec![host], &sender);
+
+        let event = events.try_recv().expect("neighbor snapshot refresh");
+        assert_eq!(event["event"], "lan-host");
+        assert_eq!(event["data"]["ipAddress"], "192.168.1.20");
     }
 
     #[test]
