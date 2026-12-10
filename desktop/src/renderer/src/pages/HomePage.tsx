@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react'
-import type { Device, LocalDeviceInfo, PageId } from '../types'
+import type { Device, LanDevice, LocalDeviceInfo, PageId } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
 import { Icon } from '../components/Icon'
-import { findCurrentDevice, isCurrentDevice } from '../services/deviceIdentity'
+import {
+  findCurrentDevice,
+  isCurrentDevice,
+  isDeviceOnLocalNetwork
+} from '../services/deviceIdentity'
 
 interface HomePageProps {
   devices: Device[]
+  lanDevices: LanDevice[]
   localDevice: LocalDeviceInfo | null
   recentDevices: Device[]
   onConnectId: (id: string) => void
@@ -22,6 +27,7 @@ interface HomePageProps {
 
 export function HomePage({
   devices,
+  lanDevices,
   localDevice,
   recentDevices,
   onConnectId,
@@ -249,6 +255,8 @@ export function HomePage({
                 key={device.id}
                 device={device}
                 variant="square"
+                localNetwork={isDeviceOnLocalNetwork(device, lanDevices)}
+                tag={isDeviceOnLocalNetwork(device, lanDevices) ? 'RED LOCAL' : 'VÍA SERVIDOR'}
                 onConnect={onConnectDevice}
                 onToggleFavorite={onToggleFavorite}
               />

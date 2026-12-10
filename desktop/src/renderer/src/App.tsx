@@ -1322,6 +1322,7 @@ function App(): React.JSX.Element {
         return (
           <HomePage
             devices={devices}
+            lanDevices={lanDevices}
             localDevice={localDevice}
             recentDevices={recent
               .map((item) => devices.find((device) => device.id === item.deviceId))

@@ -1,4 +1,4 @@
-import type { Device, LocalDeviceInfo } from '../types'
+import type { Device, LanDevice, LocalDeviceInfo } from '../types'
 
 export function findCurrentDevice(
   devices: Device[],
@@ -16,6 +16,30 @@ export function isCurrentDevice(device: Device, localDevice: LocalDeviceInfo | n
   const localName = normalizeDeviceName(localDevice.name)
   const registeredHostname = device.hostname?.trim()
   return normalizeDeviceName(registeredHostname || device.name) === localName
+}
+
+export function isDeviceOnLocalNetwork(device: Device, lanDevices: LanDevice[]): boolean {
+  return lanDevices.some(
+    (lanDevice) => lanDevice.status === 'online' && matchesLanDevice(device, lanDevice)
+  )
+}
+
+export function findRegisteredDeviceForLanDevice(
+  lanDevice: LanDevice,
+  devices: Device[]
+): Device | undefined {
+  return devices.find((device) => matchesLanDevice(device, lanDevice))
+}
+
+function matchesLanDevice(device: Device, lanDevice: LanDevice): boolean {
+  if (lanDevice.registeredDeviceId) {
+    return device.id.toLowerCase() === lanDevice.registeredDeviceId.toLowerCase()
+  }
+  if (lanDevice.protocolVersion >= 3) return false
+  const lanName = normalizeDeviceName(lanDevice.name)
+  return [device.hostname, device.name].some(
+    (name) => name && normalizeDeviceName(name) === lanName
+  )
 }
 
 function normalizeDeviceName(name: string): string {

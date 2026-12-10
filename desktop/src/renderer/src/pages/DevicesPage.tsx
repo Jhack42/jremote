@@ -2,7 +2,11 @@ import { useMemo, useState } from 'react'
 import type { Device, LanDevice, LanHost, LocalDeviceInfo } from '../types'
 import { DeviceCard } from '../components/DeviceCard'
 import { Icon } from '../components/Icon'
-import { isCurrentDevice } from '../services/deviceIdentity'
+import {
+  findRegisteredDeviceForLanDevice,
+  isCurrentDevice,
+  isDeviceOnLocalNetwork
+} from '../services/deviceIdentity'
 
 interface DevicesPageProps {
   devices: Device[]
@@ -102,7 +106,14 @@ export function DevicesPage({
               localNetwork={
                 isCurrentDevice(device, localDevice)
                   ? localNetworkAvailable
-                  : isOnLocalNetwork(device, lanDevices)
+                  : isDeviceOnLocalNetwork(device, lanDevices)
+              }
+              tag={
+                !isCurrentDevice(device, localDevice) && device.status === 'online'
+                  ? isDeviceOnLocalNetwork(device, lanDevices)
+                    ? 'RED LOCAL'
+                    : 'VÍA SERVIDOR'
+                  : undefined
               }
               onCopyDiagnostic={
                 isCurrentDevice(device, localDevice) && device.status !== 'online'
@@ -146,7 +157,7 @@ export function DevicesPage({
         {lanDevices.length ? (
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-3 2xl:grid-cols-4">
             {lanDevices.map((device) => {
-              const registeredDevice = findRegisteredDevice(device, devices)
+              const registeredDevice = findRegisteredDeviceForLanDevice(device, devices)
               return (
                 <DeviceCard
                   key={device.id}
@@ -226,29 +237,4 @@ export function DevicesPage({
       </section>
     </div>
   )
-}
-
-function isOnLocalNetwork(device: Device, lanDevices: LanDevice[]): boolean {
-  return lanDevices.some(
-    (lanDevice) => lanDevice.status === 'online' && matchesLanDevice(device, lanDevice)
-  )
-}
-
-function findRegisteredDevice(lanDevice: LanDevice, devices: Device[]): Device | undefined {
-  return devices.find((device) => matchesLanDevice(device, lanDevice))
-}
-
-function matchesLanDevice(device: Device, lanDevice: LanDevice): boolean {
-  if (lanDevice.registeredDeviceId) {
-    return device.id.toLowerCase() === lanDevice.registeredDeviceId.toLowerCase()
-  }
-  if (lanDevice.protocolVersion >= 3) return false
-  const lanName = normalizeDeviceName(lanDevice.name)
-  return [device.hostname, device.name].some(
-    (name) => name && normalizeDeviceName(name) === lanName
-  )
-}
-
-function normalizeDeviceName(name: string): string {
-  return name.trim().toLocaleLowerCase()
 }

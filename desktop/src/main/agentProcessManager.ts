@@ -787,6 +787,7 @@ function isAgentEventType(value: string): value is AgentEvent['type'] {
     'version',
     'device',
     'lan-device',
+    'lan-host',
     'connection',
     'capture',
     'diagnostic',

@@ -67,6 +67,7 @@ function isAgentEvent(value: unknown): value is AgentEvent {
       'version',
       'device',
       'lan-device',
+      'lan-host',
       'connection',
       'capture',
       'diagnostic',
