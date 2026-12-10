@@ -39,7 +39,6 @@ import {
   type DeviceRegistration,
   type DeviceRegistrationRequest
 } from './services/backendApi'
-import { BackendOfflineBanner } from './components/BackendOfflineBanner'
 import { UpdateNotification } from './components/UpdateNotification'
 import { useInsecureHttpWarning } from './components/InsecureHttpWarning'
 import { sileo, Toaster } from 'sileo'
@@ -1527,9 +1526,6 @@ function App(): React.JSX.Element {
     return (
       <>
         {toaster}
-        {!backendAvailable && !session.lanConnection && (
-          <BackendOfflineBanner hasSavedSession detail={backendError} />
-        )}
         <SessionPage
           session={session}
           confirmDisconnect={confirmDisconnect}
@@ -1560,9 +1556,7 @@ function App(): React.JSX.Element {
         user={account}
         agentState={agentState}
         remoteAccessAllowed={agentState?.remoteAccessAllowed ?? false}
-        backendAvailable={backendAvailable}
         backendStatus={backendStatus}
-        backendError={backendError}
         onSignIn={() => setSignInOpen(true)}
         onSignOut={() => void signOut()}
         onRequestRemoteAccess={requestRemoteAccess}
@@ -1617,8 +1611,6 @@ function App(): React.JSX.Element {
           <SignInPage
             busy={authBusy}
             error={authError}
-            backendAvailable={backendAvailable}
-            backendError={backendError}
             onSignIn={signIn}
             onGoogleSignIn={signInWithGoogle}
             modal

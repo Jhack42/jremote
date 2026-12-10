@@ -868,7 +868,11 @@ function isAgentEventType(value: string): value is AgentEvent['type'] {
     'diagnostic',
     'error',
     'backend-state',
-    'lan-status'
+    'lan-status',
+    'lan-session-request',
+    'lan-session-expired',
+    'lan-session-ended',
+    'lan-control-request'
   ].includes(value)
 }
 

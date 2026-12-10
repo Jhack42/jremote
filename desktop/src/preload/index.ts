@@ -84,6 +84,8 @@ function isAgentEvent(value: unknown): value is AgentEvent {
       'backend-state',
       'lan-status',
       'lan-session-request',
+      'lan-session-expired',
+      'lan-session-ended',
       'lan-control-request'
     ].includes(event.type) &&
     (event.status === undefined || typeof event.status === 'string') &&

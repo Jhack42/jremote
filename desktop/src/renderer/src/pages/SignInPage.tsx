@@ -1,13 +1,10 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import { Icon } from '../components/Icon'
-import { BackendOfflineBanner } from '../components/BackendOfflineBanner'
 
 interface SignInPageProps {
   busy: boolean
   error: string | null
-  backendAvailable: boolean
-  backendError: string | null
   onSignIn: (email: string, password: string) => Promise<void>
   onGoogleSignIn: () => Promise<void>
   modal?: boolean
@@ -17,8 +14,6 @@ interface SignInPageProps {
 export function SignInPage({
   busy,
   error,
-  backendAvailable,
-  backendError,
   onSignIn,
   onGoogleSignIn,
   modal = false,
@@ -34,7 +29,6 @@ export function SignInPage({
 
   return (
     <main className={`auth-page ${modal ? 'auth-page-modal' : ''}`}>
-      {!backendAvailable && <BackendOfflineBanner hasSavedSession={false} detail={backendError} />}
       <section className="auth-card panel">
         {onClose && (
           <button

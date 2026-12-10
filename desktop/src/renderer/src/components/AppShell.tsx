@@ -1,7 +1,6 @@
 import type { ReactNode } from 'react'
 import type { AgentProcessState, DesktopBackendStatus, PageId } from '../types'
 import { Icon, type IconName } from './Icon'
-import { BackendOfflineBanner } from './BackendOfflineBanner'
 
 const navigation: { id: PageId; label: string; icon: IconName }[] = [
   { id: 'home', label: 'Inicio', icon: 'home' },
@@ -27,9 +26,7 @@ interface AppShellProps {
   onToggleTheme: () => void
   theme: 'dark' | 'light' | 'system'
   user: { name: string; email: string } | null
-  backendAvailable: boolean
   backendStatus: DesktopBackendStatus
-  backendError: string | null
   agentState: AgentProcessState | null
   remoteAccessAllowed: boolean
   onSignIn: () => void
@@ -45,9 +42,7 @@ export function AppShell({
   onToggleTheme,
   theme,
   user,
-  backendAvailable,
   backendStatus,
-  backendError,
   agentState,
   remoteAccessAllowed,
   onSignIn,
@@ -55,20 +50,31 @@ export function AppShell({
   onRequestRemoteAccess,
   children
 }: AppShellProps): React.JSX.Element {
+  const serverConnected = backendStatus === 'ONLINE' || backendStatus === 'AUTHENTICATION_REQUIRED'
+
   return (
     <div className="app-shell">
-      {!backendAvailable && (
-        <BackendOfflineBanner hasSavedSession={Boolean(user)} detail={backendError} />
-      )}
       <aside className="sidebar">
-        <button className="brand" onClick={() => onNavigate('home')} aria-label="JRemote inicio">
-          <span className="brand-mark">
-            <Icon name="monitor" size={19} />
-          </span>
-          <span>
-            JRemote<span className="brand-dot">.</span>
-          </span>
-        </button>
+        <div className="sidebar-brand-row">
+          <button className="brand" onClick={() => onNavigate('home')} aria-label="JRemote inicio">
+            <span className="brand-mark">
+              <Icon name="monitor" size={19} />
+            </span>
+            <span>
+              JRemote<span className="brand-dot">.</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className={`server-status-indicator ${serverConnected ? 'connected' : 'disconnected'}`}
+            onClick={() => onNavigate('settings')}
+            title={`Servidor: ${desktopBackendLabel(backendStatus)}. Abrir configuración`}
+            aria-label={`Servidor ${desktopBackendLabel(backendStatus)}; abrir configuración`}
+          >
+            <Icon name="server" size={18} />
+            <span className={`status-dot ${serverConnected ? 'success' : 'warning'}`} />
+          </button>
+        </div>
         <div className="workspace-label">ESPACIO PERSONAL</div>
         <nav className="side-nav" aria-label="Navegación principal">
           {navigation.map((item) => (
@@ -109,7 +115,9 @@ export function AppShell({
           <StatusRow
             label="Dispositivo"
             value={deviceRegistrationLabel(agentState?.backendState.deviceRegistration)}
-            tone={agentState?.backendState.deviceRegistration === 'REGISTERED' ? 'success' : 'muted'}
+            tone={
+              agentState?.backendState.deviceRegistration === 'REGISTERED' ? 'success' : 'muted'
+            }
           />
           <StatusRow
             label="Descubrimiento LAN"
@@ -163,10 +171,6 @@ export function AppShell({
             <strong>{titles[activePage]}</strong>
           </div>
           <div className="topbar-actions">
-            <span className="demo-mode">
-              <span className={`status-dot ${desktopBackendTone(backendStatus)}`} />
-              {desktopBackendLabel(backendStatus)}
-            </span>
             <button
               className={`icon-button remote-access-key ${remoteAccessAllowed ? 'allowed' : 'locked'}`}
               onClick={onRequestRemoteAccess}
@@ -312,9 +316,7 @@ function deviceRegistrationLabel(
   }
 }
 
-function lanDiscoveryLabel(
-  status: AgentProcessState['lanDiscoveryStatus'] | undefined
-): string {
+function lanDiscoveryLabel(status: AgentProcessState['lanDiscoveryStatus'] | undefined): string {
   switch (status) {
     case 'ONLINE':
       return 'Activo'
