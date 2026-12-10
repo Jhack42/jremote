@@ -2,6 +2,8 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AgentEvent,
   AgentProcessState,
+  LanSignedMessage,
+  LanSigningIdentity,
   UpdateInstallResult,
   UpdateState,
   User
@@ -28,6 +30,13 @@ const jremote = {
   enrollAgent: (token: string): Promise<void> => ipcRenderer.invoke('jremote:agent-enroll', token),
   setAgentRemoteAccess: (allowed: boolean): Promise<AgentProcessState> =>
     ipcRenderer.invoke('jremote:agent-remote-access-set', allowed),
+  getLanIdentity: (): Promise<LanSigningIdentity> => ipcRenderer.invoke('jremote:lan-identity'),
+  signLanMessage: (message: string): Promise<LanSignedMessage> =>
+    ipcRenderer.invoke('jremote:lan-sign-message', message),
+  respondToLanSession: (sessionId: string, allowed: boolean): Promise<void> =>
+    ipcRenderer.invoke('jremote:lan-session-response', sessionId, allowed),
+  respondToLanControl: (sessionId: string, allowed: boolean): Promise<void> =>
+    ipcRenderer.invoke('jremote:lan-control-response', sessionId, allowed),
   onAgentEvent: (listener: (event: AgentEvent) => void) => {
     const handler = (_event: Electron.IpcRendererEvent, value: unknown): void => {
       if (!isAgentEvent(value)) return
@@ -73,7 +82,9 @@ function isAgentEvent(value: unknown): value is AgentEvent {
       'diagnostic',
       'error',
       'backend-state',
-      'lan-status'
+      'lan-status',
+      'lan-session-request',
+      'lan-control-request'
     ].includes(event.type) &&
     (event.status === undefined || typeof event.status === 'string') &&
     (event.message === undefined || typeof event.message === 'string') &&

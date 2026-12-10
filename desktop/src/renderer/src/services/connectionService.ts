@@ -1,4 +1,4 @@
-import type { Device, RemoteAdapter, RemoteSession } from '../types'
+import type { Device, LanDevice, RemoteAdapter, RemoteSession } from '../types'
 import { DeviceService } from './deviceService'
 import { SessionService } from './sessionService'
 
@@ -26,6 +26,35 @@ export class ConnectionService {
 
   connectDevice(device: Device): Promise<RemoteSession> {
     return this.sessions.connect(device)
+  }
+
+  connectLanDevice(device: LanDevice, requesterName: string): RemoteSession {
+    if (device.status !== 'online') {
+      throw new Error('Este dispositivo no está disponible en la red local.')
+    }
+    return {
+      id: crypto.randomUUID(),
+      device: {
+        id: device.fingerprint,
+        name: device.name,
+        hostname: device.name,
+        operatingSystem: device.operatingSystem,
+        osVersion: device.osVersion,
+        status: 'online',
+        lastSeen: 'Activo en la red local',
+        favorite: false
+      },
+      status: 'connecting',
+      startedAt: new Date().toISOString(),
+      demo: false,
+      permission: 'CONTROL',
+      lanConnection: {
+        ipAddress: device.ipAddress,
+        fingerprint: device.fingerprint,
+        publicKey: device.publicKey,
+        requesterName
+      }
+    }
   }
 
   endSession(id: string): Promise<void> {

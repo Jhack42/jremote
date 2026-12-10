@@ -494,7 +494,7 @@ async function persistBackendUrl(backendUrl: string): Promise<void> {
 }
 
 function contentSecurityPolicy(): string {
-  const connectSources = ["'self'"]
+  const connectSources = ["'self'", 'ws:']
   if (configuredBackendUrl) {
     const backendUrl = new URL(configuredBackendUrl)
     connectSources.push(backendUrl.origin)
@@ -509,6 +509,10 @@ function contentSecurityPolicy(): string {
     "img-src 'self' data: blob:",
     "media-src 'self' blob:"
   ].join('; ')
+}
+
+function isUuid(value: string): boolean {
+  return /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
 }
 
 function registerAppProtocol(): void {
@@ -702,6 +706,45 @@ function registerIpcHandlers(): void {
     await agentManager.setRemoteAccessAllowed(allowed)
     return agentManager.snapshot()
   })
+
+  ipcMain.handle('jremote:lan-identity', async (event) => {
+    validateIpcSender(event)
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    return agentManager.getLanIdentity()
+  })
+
+  ipcMain.handle('jremote:lan-sign-message', async (event, message: unknown) => {
+    validateIpcSender(event)
+    if (typeof message !== 'string' || message.length === 0 || message.length > 256 * 1024) {
+      throw new Error('El mensaje de señalización LAN no es válido.')
+    }
+    if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+    return agentManager.signLanMessage(message)
+  })
+
+  ipcMain.handle(
+    'jremote:lan-session-response',
+    async (event, sessionId: unknown, allowed: unknown) => {
+      validateIpcSender(event)
+      if (typeof sessionId !== 'string' || !isUuid(sessionId) || typeof allowed !== 'boolean') {
+        throw new Error('La respuesta a la solicitud LAN no es válida.')
+      }
+      if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+      await agentManager.respondToLanSession(sessionId, allowed)
+    }
+  )
+
+  ipcMain.handle(
+    'jremote:lan-control-response',
+    async (event, sessionId: unknown, allowed: unknown) => {
+      validateIpcSender(event)
+      if (typeof sessionId !== 'string' || !isUuid(sessionId) || typeof allowed !== 'boolean') {
+        throw new Error('La respuesta al control remoto LAN no es válida.')
+      }
+      if (!agentManager) throw new Error('El gestor del agente todavía no está disponible.')
+      await agentManager.respondToLanControl(sessionId, allowed)
+    }
+  )
 
   ipcMain.handle('jremote:portal-revoke', async (event) => {
     validateIpcSender(event)

@@ -1,6 +1,8 @@
 import type {
   AgentEvent,
   AgentProcessState,
+  LanSignedMessage,
+  LanSigningIdentity,
   LocalDeviceInfo,
   UpdateInstallResult,
   UpdateState,
@@ -30,6 +32,10 @@ interface JRemoteApi {
   stopAgent: () => Promise<AgentProcessState | null>
   enrollAgent: (token: string) => Promise<void>
   setAgentRemoteAccess: (allowed: boolean) => Promise<AgentProcessState>
+  getLanIdentity: () => Promise<LanSigningIdentity>
+  signLanMessage: (message: string) => Promise<LanSignedMessage>
+  respondToLanSession: (sessionId: string, allowed: boolean) => Promise<void>
+  respondToLanControl: (sessionId: string, allowed: boolean) => Promise<void>
   onAgentEvent: (listener: (event: AgentEvent) => void) => () => void
   revokePortalAccess: () => Promise<void>
   getUpdateState: () => Promise<UpdateState>

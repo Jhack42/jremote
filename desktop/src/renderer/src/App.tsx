@@ -5,6 +5,7 @@ import type {
   DesktopBackendStatus,
   AgentProcessState,
   LanDevice,
+  LanAccessRequest,
   LanHost,
   LocalDeviceInfo,
   PageId,
@@ -15,6 +16,7 @@ import type {
 } from './types'
 import { AppShell } from './components/AppShell'
 import { ConnectDialog } from './components/ConnectDialog'
+import { LanAccessRequestDialog } from './components/LanAccessRequestDialog'
 import { DeviceRegistrationDialog } from './components/DeviceRegistrationDialog'
 import { RemoteAccessDialog } from './components/RemoteAccessDialog'
 import { connectionService } from './services'
@@ -93,6 +95,9 @@ function App(): React.JSX.Element {
   const [devices, setDevices] = useState<Device[]>([])
   const [lanDevices, setLanDevices] = useState<LanDevice[]>([])
   const [lanHosts, setLanHosts] = useState<LanHost[]>([])
+  const [pendingLanSessionRequests, setPendingLanSessionRequests] = useState<LanAccessRequest[]>([])
+  const [pendingLanControlRequests, setPendingLanControlRequests] = useState<LanAccessRequest[]>([])
+  const [lanRequestBusyId, setLanRequestBusyId] = useState<string | null>(null)
   const [localDevice, setLocalDevice] = useState<LocalDeviceInfo | null>(null)
   const [agentState, setAgentState] = useState<AgentProcessState | null>(null)
   const [loadingDevices, setLoadingDevices] = useState(true)
@@ -328,7 +333,30 @@ function App(): React.JSX.Element {
       }
       if (event.type === 'error' && event.message) notify(event.message, 'error')
       const lanDevice = event.data
-      if (event.type === 'lan-device' && lanDevice?.status === 'removed') {
+      if (
+        (event.type === 'lan-session-expired' || event.type === 'lan-session-ended') &&
+        typeof lanDevice?.sessionId === 'string'
+      ) {
+        const sessionId = lanDevice.sessionId
+        setPendingLanSessionRequests((current) =>
+          current.filter((request) => request.sessionId !== sessionId)
+        )
+        setPendingLanControlRequests((current) =>
+          current.filter((request) => request.sessionId !== sessionId)
+        )
+      } else if (event.type === 'lan-session-request' && isLanAccessRequest(lanDevice)) {
+        setPendingLanSessionRequests((current) =>
+          current.some((request) => request.sessionId === lanDevice.sessionId)
+            ? current
+            : [...current, lanDevice]
+        )
+      } else if (event.type === 'lan-control-request' && isLanAccessRequest(lanDevice)) {
+        setPendingLanControlRequests((current) =>
+          current.some((request) => request.sessionId === lanDevice.sessionId)
+            ? current
+            : [...current, lanDevice]
+        )
+      } else if (event.type === 'lan-device' && lanDevice?.status === 'removed') {
         const id = lanDevice.id
         if (typeof id === 'string') {
           setLanDevices((current) => current.filter((device) => device.id !== id))
@@ -809,6 +837,62 @@ function App(): React.JSX.Element {
     setAuthDevice(device)
   }
 
+  const startLanConnection = async (device: LanDevice): Promise<void> => {
+    if (device.status !== 'online') {
+      notify('Este dispositivo no está disponible en la red local.', 'error')
+      return
+    }
+    try {
+      if (!window.jremote) throw new Error('El agente local no está disponible.')
+      if (agentState?.status !== 'running') {
+        const state = await window.jremote.startAgent()
+        if (state?.status !== 'running') {
+          throw new Error('No se pudo iniciar el agente local para la conexión offline.')
+        }
+      }
+      const createdSession = connectionService.connectLanDevice(
+        device,
+        localDevice?.name || 'Equipo JRemote'
+      )
+      setSession(createdSession)
+    } catch (error) {
+      notify(
+        error instanceof Error ? error.message : 'No se pudo iniciar la sesión en la red local.',
+        'error'
+      )
+    }
+  }
+
+  const respondToLanRequest = async (
+    request: LanAccessRequest,
+    kind: 'session' | 'control',
+    allowed: boolean
+  ): Promise<void> => {
+    if (lanRequestBusyId) return
+    setLanRequestBusyId(request.sessionId)
+    try {
+      if (!window.jremote) throw new Error('El agente local no está disponible.')
+      if (kind === 'session') {
+        await window.jremote.respondToLanSession(request.sessionId, allowed)
+        setPendingLanSessionRequests((current) =>
+          current.filter((item) => item.sessionId !== request.sessionId)
+        )
+      } else {
+        await window.jremote.respondToLanControl(request.sessionId, allowed)
+        setPendingLanControlRequests((current) =>
+          current.filter((item) => item.sessionId !== request.sessionId)
+        )
+      }
+    } catch (error) {
+      notify(
+        error instanceof Error ? error.message : 'No se pudo responder la solicitud LAN.',
+        'error'
+      )
+    } finally {
+      setLanRequestBusyId(null)
+    }
+  }
+
   const authenticate = async (): Promise<void> => {
     if (!authDevice) return
     setConnectionBusy(true)
@@ -845,6 +929,7 @@ function App(): React.JSX.Element {
     setActivePage('home')
     if (!endingSession) return
 
+    if (endingSession.lanConnection) return
     try {
       await connectionService.endSession(endingSession.id)
     } catch (error) {
@@ -868,7 +953,7 @@ function App(): React.JSX.Element {
       }
     }
     if (session) {
-      await connectionService.endSession(session.id)
+      if (!session.lanConnection) await connectionService.endSession(session.id)
       setSession(null)
       setActivePage('home')
       await new Promise<void>((resolve) => {
@@ -1366,6 +1451,7 @@ function App(): React.JSX.Element {
             localNetworkAvailable={localNetworkAvailable}
             loading={backendAvailable && loadingDevices}
             onConnect={startFromCard}
+            onConnectLanDevice={(device) => void startLanConnection(device)}
             onToggleFavorite={toggleFavorite}
             onCopyDiagnostic={(device) => void copyDeviceDiagnostic(device)}
             onAddDevice={openDeviceRegistration}
@@ -1419,11 +1505,31 @@ function App(): React.JSX.Element {
     }
   }
 
+  const activeLanSessionRequest = pendingLanSessionRequests[0]
+  const activeLanControlRequest = pendingLanControlRequests[0]
+  const lanAccessDialog = activeLanSessionRequest ? (
+    <LanAccessRequestDialog
+      request={activeLanSessionRequest}
+      kind="session"
+      busy={lanRequestBusyId === activeLanSessionRequest.sessionId}
+      onRespond={(allowed) => void respondToLanRequest(activeLanSessionRequest, 'session', allowed)}
+    />
+  ) : activeLanControlRequest ? (
+    <LanAccessRequestDialog
+      request={activeLanControlRequest}
+      kind="control"
+      busy={lanRequestBusyId === activeLanControlRequest.sessionId}
+      onRespond={(allowed) => void respondToLanRequest(activeLanControlRequest, 'control', allowed)}
+    />
+  ) : null
+
   if (session)
     return (
       <>
         {toaster}
-        {!backendAvailable && <BackendOfflineBanner hasSavedSession detail={backendError} />}
+        {!backendAvailable && !session.lanConnection && (
+          <BackendOfflineBanner hasSavedSession detail={backendError} />
+        )}
         <SessionPage
           session={session}
           confirmDisconnect={confirmDisconnect}
@@ -1431,6 +1537,7 @@ function App(): React.JSX.Element {
           onError={reportRemoteError}
           onPending={pendingFeature}
         />
+        {lanAccessDialog}
         <UpdateNotification
           open={updateNotificationOpen}
           state={updateState}
@@ -1505,6 +1612,7 @@ function App(): React.JSX.Element {
             onRevoke={() => void revokeRemoteAccess()}
           />
         )}
+        {lanAccessDialog}
         {signInOpen && (
           <SignInPage
             busy={authBusy}
@@ -1548,9 +1656,25 @@ function isLanDevice(
     Number.isInteger(value.protocolVersion) &&
     typeof value.fingerprint === 'string' &&
     value.fingerprint === value.id &&
+    typeof value.publicKey === 'string' &&
     (value.registeredDeviceId === undefined ||
       value.registeredDeviceId === null ||
       typeof value.registeredDeviceId === 'string')
+  )
+}
+
+function isLanAccessRequest(
+  value: Record<string, unknown> | undefined
+): value is Record<string, unknown> & LanAccessRequest {
+  return (
+    typeof value?.sessionId === 'string' &&
+    /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value.sessionId) &&
+    typeof value.peerName === 'string' &&
+    value.peerName.length > 0 &&
+    typeof value.peerIp === 'string' &&
+    /^\d{1,3}(?:\.\d{1,3}){3}$/.test(value.peerIp) &&
+    typeof value.peerFingerprint === 'string' &&
+    /^[\da-f]{64}$/i.test(value.peerFingerprint)
   )
 }
 

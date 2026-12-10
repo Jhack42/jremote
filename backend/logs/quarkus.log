@@ -1465,3 +1465,5 @@ Caused by: java.net.ConnectException: Conexión rehusada (connect failed)
 	at org.postgresql.core.v3.ConnectionFactoryImpl.openConnectionImpl(ConnectionFactoryImpl.java:367)
 	... 72 more
 
+2026-12-09 21:28:14 [Shutdown thread] INFO  io.quarkus.vertx.netty-cleanup - Cleaning up Netty InternalThreadLocalMap
+2026-12-09 21:28:14 [Shutdown thread] INFO  io.quarkus - jremote-backend stopped in 0.014s

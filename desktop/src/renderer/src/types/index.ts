@@ -16,6 +16,10 @@ export type AgentEventType =
   | 'error'
   | 'backend-state'
   | 'lan-status'
+  | 'lan-session-request'
+  | 'lan-session-expired'
+  | 'lan-session-ended'
+  | 'lan-control-request'
 
 export type BackendConnectionStatus = 'ONLINE' | 'CONNECTING' | 'OFFLINE' | 'SERVER_ERROR'
 export type DesktopBackendStatus = BackendConnectionStatus | 'AUTHENTICATION_REQUIRED'
@@ -57,7 +61,24 @@ export interface LanDevice {
   lastSeenMs: number
   protocolVersion: number
   fingerprint: string
+  publicKey: string
   registeredDeviceId?: string | null
+}
+
+export interface LanAccessRequest {
+  sessionId: string
+  peerName: string
+  peerIp: string
+  peerFingerprint: string
+}
+
+export interface LanSigningIdentity {
+  fingerprint: string
+  publicKey: string
+}
+
+export interface LanSignedMessage extends LanSigningIdentity {
+  signature: string
 }
 
 export interface LanHost {
@@ -112,6 +133,12 @@ export interface RemoteSession {
   startedAt: string
   demo: boolean
   permission: DevicePermission
+  lanConnection?: {
+    ipAddress: string
+    fingerprint: string
+    publicKey: string
+    requesterName: string
+  }
 }
 
 export interface Transfer {

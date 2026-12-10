@@ -29,6 +29,10 @@ type AgentCommand =
   | 'wallpaper-save'
   | 'enroll'
   | 'set-remote-access'
+  | 'lan-identity'
+  | 'lan-sign-message'
+  | 'lan-session-response'
+  | 'lan-control-response'
   | 'shutdown'
 
 interface AgentResponse {
@@ -221,6 +225,71 @@ export class AgentProcessManager {
     }
     const response = await this.request(child, 'wallpaper-local', { timeoutMs: 15_000 })
     return parseWallpaperResult(response.result)
+  }
+
+  async getLanIdentity(): Promise<{ fingerprint: string; publicKey: string }> {
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para leer su identidad LAN.')
+    }
+    const response = await this.request(child, 'lan-identity')
+    const result = asRecord(response.result)
+    if (
+      typeof result?.fingerprint !== 'string' ||
+      !/^[\da-f]{64}$/i.test(result.fingerprint) ||
+      typeof result.publicKey !== 'string'
+    ) {
+      throw new Error('JRemote Agent devolvió una identidad LAN no válida.')
+    }
+    return { fingerprint: result.fingerprint, publicKey: result.publicKey }
+  }
+
+  async signLanMessage(message: string): Promise<{
+    fingerprint: string
+    publicKey: string
+    signature: string
+  }> {
+    if (!message || message.length > 256 * 1024) {
+      throw new Error('El mensaje de señalización LAN supera el tamaño permitido.')
+    }
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para firmar la señalización LAN.')
+    }
+    const response = await this.request(child, 'lan-sign-message', {
+      message,
+      timeoutMs: 10_000
+    })
+    const result = asRecord(response.result)
+    if (
+      typeof result?.fingerprint !== 'string' ||
+      !/^[\da-f]{64}$/i.test(result.fingerprint) ||
+      typeof result.publicKey !== 'string' ||
+      typeof result.signature !== 'string'
+    ) {
+      throw new Error('JRemote Agent devolvió una firma LAN no válida.')
+    }
+    return {
+      fingerprint: result.fingerprint,
+      publicKey: result.publicKey,
+      signature: result.signature
+    }
+  }
+
+  async respondToLanSession(sessionId: string, allowed: boolean): Promise<void> {
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para responder la solicitud LAN.')
+    }
+    await this.request(child, 'lan-session-response', { sessionId, allowed })
+  }
+
+  async respondToLanControl(sessionId: string, allowed: boolean): Promise<void> {
+    const child = this.child
+    if (!child || child.exitCode !== null || child.killed) {
+      throw new Error('JRemote Agent no está disponible para responder el permiso de control LAN.')
+    }
+    await this.request(child, 'lan-control-response', { sessionId, allowed })
   }
 
   async loadWallpaper(deviceId: string): Promise<string | null> {
@@ -482,8 +551,11 @@ export class AgentProcessManager {
       allowActiveSessions?: boolean
       remoteAccessAllowed?: boolean
       token?: string
+      message?: string
       deviceId?: string
       jpegBase64?: string
+      sessionId?: string
+      allowed?: boolean
       timeoutMs?: number
     }
   ): Promise<AgentResponse> {
@@ -506,8 +578,11 @@ export class AgentProcessManager {
             ? { remoteAccessAllowed: options.remoteAccessAllowed }
             : {}),
           ...(options?.token ? { token: options.token } : {}),
+          ...(options?.message ? { message: options.message } : {}),
           ...(options?.deviceId ? { deviceId: options.deviceId } : {}),
-          ...(options?.jpegBase64 ? { jpegBase64: options.jpegBase64 } : {})
+          ...(options?.jpegBase64 ? { jpegBase64: options.jpegBase64 } : {}),
+          ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options?.allowed !== undefined ? { allowed: options.allowed } : {})
         })}\n`,
         (cause) => {
           if (!cause) return

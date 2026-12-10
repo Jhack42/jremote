@@ -4,6 +4,7 @@ use std::{
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::Path,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -130,6 +131,7 @@ struct LanDeviceEvent {
     last_seen_ms: u64,
     protocol_version: u32,
     fingerprint: String,
+    public_key: String,
     registered_device_id: Option<String>,
 }
 
@@ -182,6 +184,14 @@ impl LanIdentity {
         &self.device_id
     }
 
+    pub fn public_key(&self) -> &str {
+        &self.public_key
+    }
+
+    pub fn sign_message(&self, message: &[u8]) -> String {
+        URL_SAFE_NO_PAD.encode(self.key_pair.sign(message).as_ref())
+    }
+
     fn create_key_file(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
         let document = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new()).map_err(|_| {
             AgentError::LanDiscovery("No se pudo generar la identidad local.".to_owned())
@@ -215,7 +225,7 @@ impl LanIdentity {
 
 pub async fn run(
     sender: mpsc::UnboundedSender<Value>,
-    identity: LanIdentity,
+    identity: Arc<LanIdentity>,
     mut registered_device_id: watch::Receiver<Option<String>>,
 ) -> Result<()> {
     let interfaces =
@@ -899,6 +909,7 @@ fn publish_peer(
         last_seen_ms: peer.payload.timestamp_ms,
         protocol_version: peer.payload.protocol_version,
         fingerprint: peer.payload.device_id.clone(),
+        public_key: peer.payload.public_key.clone(),
         registered_device_id: peer.payload.registered_device_id.clone(),
     };
     let _ = sender.send(json!({
@@ -928,6 +939,7 @@ fn update_expired_peers(
                 last_seen_ms: peer.payload.timestamp_ms,
                 protocol_version: peer.payload.protocol_version,
                 fingerprint: id.clone(),
+                public_key: peer.payload.public_key.clone(),
                 registered_device_id: peer.payload.registered_device_id.clone(),
             };
             let _ = sender.send(json!({
@@ -1139,6 +1151,26 @@ fn fingerprint(public_key: &[u8]) -> String {
         output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
+}
+
+pub fn fingerprint_for_public_key(public_key: &str) -> Option<String> {
+    let public_key = URL_SAFE_NO_PAD.decode(public_key).ok()?;
+    (public_key.len() == 32).then(|| fingerprint(&public_key))
+}
+
+pub fn verify_message_signature(public_key: &str, message: &[u8], signature: &str) -> bool {
+    let Ok(public_key) = URL_SAFE_NO_PAD.decode(public_key) else {
+        return false;
+    };
+    let Ok(signature) = URL_SAFE_NO_PAD.decode(signature) else {
+        return false;
+    };
+    if public_key.len() != 32 || signature.len() != 64 {
+        return false;
+    }
+    signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
+        .verify(message, &signature)
+        .is_ok()
 }
 
 fn safe_device_name(name: &str) -> String {

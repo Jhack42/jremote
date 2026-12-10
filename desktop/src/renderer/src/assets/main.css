@@ -2268,6 +2268,29 @@ code {
   font-size: 9px;
   line-height: 1.65;
 }
+.lan-access-details {
+  display: grid;
+  gap: 8px;
+  margin: 15px 0 0;
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+}
+.lan-access-details div {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 10px;
+}
+.lan-access-details dt {
+  color: var(--text-muted);
+}
+.lan-access-details dd {
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+}
 .dialog-device-id {
   display: flex;
   align-items: center;

@@ -14,7 +14,8 @@ use zeroize::Zeroizing;
 
 use crate::{
     AgentAuthenticationState, BackendConnectionState, DesktopBackendState, DeviceRegistrationState,
-    api::ApiError, error::AgentError, system::SystemInfo,
+    api::ApiError, error::AgentError, lan::discovery::LanIdentity, signaling::LanSessionManager,
+    system::SystemInfo,
 };
 
 const PROTOCOL_VERSION: u32 = 3;
@@ -25,6 +26,7 @@ pub async fn run() -> crate::error::Result<()> {
     let initialized = Arc::new(AtomicBool::new(false));
     let (remote_access_sender, remote_access_receiver) = watch::channel(false);
     let (registered_device_id_sender, registered_device_id_receiver) = watch::channel(None);
+    let lan_sessions = Arc::new(LanSessionManager::new());
     let development_mode = std::env::var("JREMOTE_DEVELOPMENT_MODE").as_deref() == Ok("true");
     let allow_insecure_remote_http =
         development_mode || std::env::var("JREMOTE_ALLOW_INSECURE_HTTP").as_deref() == Ok("true");
@@ -87,6 +89,7 @@ pub async fn run() -> crate::error::Result<()> {
     let (lan_identity, device_id) = match crate::lan::discovery::LanIdentity::load_or_create() {
         Ok(identity) => {
             emit_lan_status(&sender, "CONNECTING");
+            let identity = Arc::new(identity);
             let device_id = identity.device_id().to_owned();
             (Some(identity), Some(device_id))
         }
@@ -134,12 +137,36 @@ pub async fn run() -> crate::error::Result<()> {
         )
     });
 
-    if let Some(identity) = lan_identity {
+    if let Some(identity) = lan_identity.as_ref() {
+        let signaling_sender = sender.clone();
+        let signaling_identity = Arc::clone(identity);
+        let signaling_sessions = Arc::clone(&lan_sessions);
+        tokio::spawn(async move {
+            if let Err(error) = crate::signaling::run_lan_listener(
+                signaling_sender.clone(),
+                signaling_identity,
+                signaling_sessions,
+            )
+            .await
+            {
+                emit(
+                    &signaling_sender,
+                    json!({
+                        "type": "event",
+                        "event": "diagnostic",
+                        "message": format!("Señalización LAN no disponible: {error}"),
+                        "timestamp": timestamp()
+                    }),
+                );
+            }
+        });
+
         let lan_sender = sender.clone();
+        let discovery_identity = Arc::clone(identity);
         tokio::spawn(async move {
             if let Err(error) = crate::lan::discovery::run(
                 lan_sender.clone(),
-                identity,
+                discovery_identity,
                 registered_device_id_receiver,
             )
             .await
@@ -191,11 +218,13 @@ pub async fn run() -> crate::error::Result<()> {
                             }
                         } else {
                             (
-                                handle_request(
+                                handle_request_with_lan(
                                     &line,
                                     &initialized,
                                     device_id.as_deref(),
                                     &remote_access_sender,
+                                    lan_identity.as_deref(),
+                                    Some(&lan_sessions),
                                 ),
                                 false,
                             )
@@ -446,6 +475,17 @@ fn handle_request(
     device_id: Option<&str>,
     remote_access: &watch::Sender<bool>,
 ) -> Value {
+    handle_request_with_lan(line, initialized, device_id, remote_access, None, None)
+}
+
+fn handle_request_with_lan(
+    line: &str,
+    initialized: &AtomicBool,
+    device_id: Option<&str>,
+    remote_access: &watch::Sender<bool>,
+    lan_identity: Option<&LanIdentity>,
+    lan_sessions: Option<&LanSessionManager>,
+) -> Value {
     let request = match serde_json::from_str::<Value>(line) {
         Ok(request) => request,
         Err(_) => {
@@ -528,6 +568,51 @@ fn handle_request(
                     None => Err("El permiso de acceso remoto no es válido.".to_owned()),
                 }
             }
+            Some("lan-identity") => lan_identity
+                .map(|identity| {
+                    json!({
+                        "fingerprint": identity.device_id(),
+                        "publicKey": identity.public_key()
+                    })
+                })
+                .ok_or_else(|| "La identidad LAN no está disponible.".to_owned()),
+            Some("lan-sign-message") => {
+                match (lan_identity, request.get("message").and_then(Value::as_str)) {
+                    (Some(identity), Some(message))
+                        if message.len() <= 256 * 1024 && is_lan_signaling_message(message) =>
+                    {
+                        Ok(json!({
+                            "fingerprint": identity.device_id(),
+                            "publicKey": identity.public_key(),
+                            "signature": identity.sign_message(message.as_bytes())
+                        }))
+                    }
+                    (None, _) => Err("La identidad LAN no está disponible.".to_owned()),
+                    _ => Err("El mensaje de señalización LAN no es válido.".to_owned()),
+                }
+            }
+            Some("lan-session-response") => match (
+                lan_sessions,
+                request.get("sessionId").and_then(Value::as_str),
+                request.get("allowed").and_then(Value::as_bool),
+            ) {
+                (Some(sessions), Some(session_id), Some(allowed)) => sessions
+                    .respond_to_session(session_id, allowed)
+                    .map(|()| json!({ "responded": true })),
+                (None, _, _) => Err("La gestión de sesiones LAN no está disponible.".to_owned()),
+                _ => Err("La respuesta a la solicitud LAN no es válida.".to_owned()),
+            },
+            Some("lan-control-response") => match (
+                lan_sessions,
+                request.get("sessionId").and_then(Value::as_str),
+                request.get("allowed").and_then(Value::as_bool),
+            ) {
+                (Some(sessions), Some(session_id), Some(allowed)) => sessions
+                    .set_control_access(session_id, allowed)
+                    .map(|()| json!({ "updated": true })),
+                (None, _, _) => Err("La gestión de sesiones LAN no está disponible.".to_owned()),
+                _ => Err("La respuesta al control remoto no es válida.".to_owned()),
+            },
             Some("shutdown") => {
                 let allow_active_sessions =
                     request.get("allowActiveSessions").and_then(Value::as_bool) == Some(true);
@@ -569,6 +654,46 @@ fn handle_request(
             })
         }
     }
+}
+
+fn is_lan_signaling_message(message: &str) -> bool {
+    let Ok(value) = serde_json::from_str::<Value>(message) else {
+        return false;
+    };
+    let Some(session_id) = value.get("sessionId").and_then(Value::as_str) else {
+        return false;
+    };
+    if !is_uuid(session_id) {
+        return false;
+    }
+    match value.get("type").and_then(Value::as_str) {
+        Some("offer") => value
+            .get("description")
+            .and_then(Value::as_object)
+            .and_then(|description| description.get("sdp"))
+            .and_then(Value::as_str)
+            .is_some_and(|sdp| !sdp.is_empty() && sdp.len() <= 256 * 1024),
+        Some("ice-candidate") => value.get("candidate").is_some(),
+        Some("session-auth-proof") => {
+            value.get("nonce").and_then(Value::as_str).is_some()
+                && value
+                    .get("peerName")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| !name.is_empty() && name.len() <= 320)
+        }
+        _ => false,
+    }
+}
+
+fn is_uuid(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 fn emit(sender: &mpsc::UnboundedSender<Value>, value: Value) {

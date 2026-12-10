@@ -16,6 +16,7 @@ interface DevicesPageProps {
   localNetworkAvailable: boolean
   loading: boolean
   onConnect: (device: Device) => void
+  onConnectLanDevice: (device: LanDevice) => void
   onToggleFavorite: (id: string) => void
   onCopyDiagnostic: (device: Device) => void
   onAddDevice: () => void
@@ -29,6 +30,7 @@ export function DevicesPage({
   localNetworkAvailable,
   loading,
   onConnect,
+  onConnectLanDevice,
   onToggleFavorite,
   onCopyDiagnostic,
   onAddDevice
@@ -164,8 +166,6 @@ export function DevicesPage({
                   variant="square"
                   localNetwork
                   wallpaperDeviceId={registeredDevice?.id}
-                  connectLabel="Próximamente"
-                  connectDisabled
                   details={device.ipAddress}
                   device={{
                     id: device.fingerprint,
@@ -177,6 +177,8 @@ export function DevicesPage({
                       device.status === 'online' ? 'Activo en la red local' : 'Fuera de línea',
                     favorite: false
                   }}
+                  connectLabel="Conectar por LAN"
+                  onConnect={() => onConnectLanDevice(device)}
                 />
               )
             })}

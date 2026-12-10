@@ -1,6 +1,7 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     hash::{Hash, Hasher},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -67,8 +68,10 @@ fn finish_active_session() {
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::PermissionsExt;
 
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::{BufMut, BytesMut};
 use futures_util::{SinkExt, StreamExt};
+use ring::rand::{SecureRandom, SystemRandom};
 #[cfg(target_os = "linux")]
 use rtc::media::Sample;
 use rtc::{
@@ -89,12 +92,15 @@ use rtc::{
     },
 };
 use serde_json::{Value, json};
+use tokio::time::timeout;
 use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    net::TcpListener,
     sync::{mpsc, oneshot, watch},
     time::{MissedTickBehavior, interval},
 };
 use tokio_tungstenite::{
-    connect_async,
+    WebSocketStream, accept_async, connect_async,
     tungstenite::{Message, client::IntoClientRequest, http::HeaderValue},
 };
 use tracing::{debug, info, warn};
@@ -121,10 +127,104 @@ use crate::{
     capture::CaptureManager,
     config::AgentConfig,
     error::{AgentError, Result},
+    lan::discovery::{LanIdentity, fingerprint_for_public_key, verify_message_signature},
 };
 
 const SESSION_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const MAX_AGENT_PROGRESS_EVENTS: usize = 64;
+const LAN_SIGNALING_PORT: u16 = 48_764;
+const LAN_APPROVAL_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_PENDING_LAN_SESSIONS: usize = 8;
+
+pub struct LanSessionManager {
+    pending_sessions: Mutex<HashMap<String, oneshot::Sender<bool>>>,
+    active_controls: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+impl LanSessionManager {
+    pub fn new() -> Self {
+        Self {
+            pending_sessions: Mutex::new(HashMap::new()),
+            active_controls: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn respond_to_session(
+        &self,
+        session_id: &str,
+        allowed: bool,
+    ) -> std::result::Result<(), String> {
+        let sender = self
+            .pending_sessions
+            .lock()
+            .map_err(|_| "No se pudo acceder a las solicitudes LAN pendientes.".to_owned())?
+            .remove(session_id)
+            .ok_or_else(|| "La solicitud LAN ya venció o fue respondida.".to_owned())?;
+        sender
+            .send(allowed)
+            .map_err(|_| "La solicitud LAN ya no está activa.".to_owned())
+    }
+
+    pub fn set_control_access(
+        &self,
+        session_id: &str,
+        allowed: bool,
+    ) -> std::result::Result<(), String> {
+        let control = self
+            .active_controls
+            .lock()
+            .map_err(|_| "No se pudo acceder a la sesión LAN activa.".to_owned())?
+            .get(session_id)
+            .cloned()
+            .ok_or_else(|| "La sesión LAN ya no está activa.".to_owned())?;
+        control.store(allowed, Ordering::Release);
+        Ok(())
+    }
+
+    fn begin_session_request(
+        &self,
+        session_id: &str,
+    ) -> std::result::Result<oneshot::Receiver<bool>, String> {
+        let mut pending = self
+            .pending_sessions
+            .lock()
+            .map_err(|_| "No se pudo registrar la solicitud LAN.".to_owned())?;
+        if pending.len() >= MAX_PENDING_LAN_SESSIONS {
+            return Err("Hay demasiadas solicitudes LAN pendientes.".to_owned());
+        }
+        if pending.contains_key(session_id) {
+            return Err("El identificador de sesión LAN ya está en uso.".to_owned());
+        }
+        let (sender, receiver) = oneshot::channel();
+        pending.insert(session_id.to_owned(), sender);
+        Ok(receiver)
+    }
+
+    fn cancel_session_request(&self, session_id: &str) {
+        if let Ok(mut pending) = self.pending_sessions.lock() {
+            pending.remove(session_id);
+        }
+    }
+
+    fn register_control(&self, session_id: &str) -> std::result::Result<Arc<AtomicBool>, String> {
+        let mut controls = self
+            .active_controls
+            .lock()
+            .map_err(|_| "No se pudo registrar el control de la sesión LAN.".to_owned())?;
+        let control = Arc::new(AtomicBool::new(false));
+        if controls.contains_key(session_id) {
+            return Err("El identificador de sesión LAN ya está en uso.".to_owned());
+        }
+        controls.insert(session_id.to_owned(), Arc::clone(&control));
+        Ok(control)
+    }
+
+    fn remove_control(&self, session_id: &str) {
+        if let Ok(mut controls) = self.active_controls.lock() {
+            controls.remove(session_id);
+        }
+    }
+}
 
 #[derive(Clone)]
 struct AgentProgress {
@@ -449,6 +549,391 @@ pub async fn run(
     }
 }
 
+pub async fn run_lan_listener(
+    sender: mpsc::UnboundedSender<Value>,
+    identity: Arc<LanIdentity>,
+    sessions: Arc<LanSessionManager>,
+) -> Result<()> {
+    let address = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), LAN_SIGNALING_PORT);
+    let listener = TcpListener::bind(address).await.map_err(|error| {
+        AgentError::RemoteSession(format!("No se pudo abrir señalización LAN: {error}"))
+    })?;
+    info!(
+        address = %address,
+        "Señalización WebRTC LAN activa; cada sesión requiere aprobación local."
+    );
+
+    loop {
+        let (stream, peer_address) = listener
+            .accept()
+            .await
+            .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
+        if !is_lan_peer_address(peer_address.ip()) {
+            warn!(peer = %peer_address, "Se rechazó una conexión de señalización fuera de una red local.");
+            continue;
+        }
+
+        let sender = sender.clone();
+        let identity = Arc::clone(&identity);
+        let sessions = Arc::clone(&sessions);
+        tokio::spawn(async move {
+            if let Err(error) =
+                handle_lan_connection(stream, peer_address, sender, identity, sessions).await
+            {
+                warn!(
+                    peer = %peer_address,
+                    reason = %error,
+                    "La conexión de señalización LAN terminó con un error."
+                );
+            }
+        });
+    }
+}
+
+async fn handle_lan_connection(
+    stream: tokio::net::TcpStream,
+    peer_address: SocketAddr,
+    sender: mpsc::UnboundedSender<Value>,
+    identity: Arc<LanIdentity>,
+    sessions: Arc<LanSessionManager>,
+) -> Result<()> {
+    let mut websocket = accept_async(stream)
+        .await
+        .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
+    let hello = receive_lan_json(&mut websocket).await?;
+    let session_id = hello
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .filter(|value| is_session_id(value))
+        .ok_or_else(|| AgentError::RemoteSession("El identificador LAN no es válido.".to_owned()))?
+        .to_owned();
+    if hello.get("type").and_then(Value::as_str) != Some("session-hello") {
+        return Err(AgentError::RemoteSession(
+            "La conexión LAN no comenzó con un saludo válido.".to_owned(),
+        ));
+    }
+
+    let mut nonce = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| AgentError::RemoteSession("No se pudo generar el reto LAN.".to_owned()))?;
+    let nonce = URL_SAFE_NO_PAD.encode(nonce);
+    let challenge = format!("jremote-challenge-v1|{session_id}|{nonce}");
+    send_lan_json(
+        &mut websocket,
+        json!({
+            "type": "challenge",
+            "sessionId": session_id,
+            "nonce": nonce,
+            "fingerprint": identity.device_id(),
+            "publicKey": identity.public_key(),
+            "signature": identity.sign_message(challenge.as_bytes())
+        }),
+    )
+    .await?;
+
+    let auth = receive_lan_json(&mut websocket).await?;
+    let peer_name = auth
+        .get("peerName")
+        .and_then(Value::as_str)
+        .map(safe_lan_peer_name)
+        .ok_or_else(|| {
+            AgentError::RemoteSession("El nombre del equipo remoto no es válido.".to_owned())
+        })?;
+    let peer_fingerprint = auth
+        .get("fingerprint")
+        .and_then(Value::as_str)
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| {
+            AgentError::RemoteSession("La identidad LAN remota no es válida.".to_owned())
+        })?;
+    let peer_public_key = auth
+        .get("publicKey")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AgentError::RemoteSession("Falta la clave pública de la identidad LAN.".to_owned())
+        })?;
+    let peer_signature = auth
+        .get("signature")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            AgentError::RemoteSession("Falta la firma de la identidad LAN.".to_owned())
+        })?;
+    let proof = auth.get("proof").and_then(Value::as_str).ok_or_else(|| {
+        AgentError::RemoteSession("Falta la prueba firmada de identidad LAN.".to_owned())
+    })?;
+    let proof_value: Value = serde_json::from_str(proof)
+        .map_err(|error| AgentError::RemoteSession(format!("Prueba LAN no válida: {error}")))?;
+    if auth.get("type").and_then(Value::as_str) != Some("session-auth")
+        || auth.get("sessionId").and_then(Value::as_str) != Some(&session_id)
+        || proof_value.get("type").and_then(Value::as_str) != Some("session-auth-proof")
+        || proof_value.get("sessionId").and_then(Value::as_str) != Some(&session_id)
+        || proof_value.get("nonce").and_then(Value::as_str) != Some(nonce.as_str())
+        || proof_value.get("peerName").and_then(Value::as_str) != Some(peer_name.as_str())
+        || fingerprint_for_public_key(peer_public_key).as_deref()
+            != Some(peer_fingerprint.to_ascii_lowercase().as_str())
+    {
+        return Err(AgentError::RemoteSession(
+            "La identidad LAN remota no coincide con la clave pública.".to_owned(),
+        ));
+    }
+    if !verify_message_signature(peer_public_key, proof.as_bytes(), peer_signature) {
+        return Err(AgentError::RemoteSession(
+            "La firma de identidad de la solicitud LAN no es válida.".to_owned(),
+        ));
+    }
+
+    info!(
+        session_id,
+        peer = %peer_address,
+        fingerprint = peer_fingerprint,
+        "Solicitud LAN autenticada; esperando aprobación local."
+    );
+    let approval = sessions
+        .begin_session_request(&session_id)
+        .map_err(AgentError::RemoteSession)?;
+    let _ = sender.send(json!({
+        "type": "event",
+        "event": "lan-session-request",
+        "timestamp": unix_time_millis().to_string(),
+        "data": {
+            "sessionId": session_id,
+            "peerName": peer_name,
+            "peerIp": peer_address.ip().to_string(),
+            "peerFingerprint": peer_fingerprint
+        }
+    }));
+
+    let allowed = match timeout(LAN_APPROVAL_TIMEOUT, approval).await {
+        Ok(Ok(allowed)) => allowed,
+        Ok(Err(_)) => {
+            sessions.cancel_session_request(&session_id);
+            return Err(AgentError::RemoteSession(
+                "La solicitud LAN dejó de estar activa.".to_owned(),
+            ));
+        }
+        Err(_) => {
+            sessions.cancel_session_request(&session_id);
+            let _ = sender.send(json!({
+                "type": "event",
+                "event": "lan-session-expired",
+                "timestamp": unix_time_millis().to_string(),
+                "data": { "sessionId": session_id }
+            }));
+            send_lan_error(
+                &mut websocket,
+                &session_id,
+                "La solicitud de acceso LAN venció.",
+            )
+            .await;
+            return Ok(());
+        }
+    };
+    if !allowed {
+        info!(session_id, peer = %peer_address, "El usuario rechazó la solicitud de sesión LAN.");
+        send_lan_error(
+            &mut websocket,
+            &session_id,
+            "El usuario rechazó la conexión LAN.",
+        )
+        .await;
+        return Ok(());
+    }
+    if !register_active_session() {
+        send_lan_error(&mut websocket, &session_id, "El agente está cerrándose.").await;
+        return Ok(());
+    }
+
+    let control_authorized = match sessions.register_control(&session_id) {
+        Ok(control) => control,
+        Err(error) => {
+            finish_active_session();
+            return Err(AgentError::RemoteSession(error));
+        }
+    };
+    let ready = json!({ "type": "ready", "sessionId": session_id });
+    if let Err(error) = send_signed_lan_signal(&mut websocket, &identity, ready).await {
+        sessions.remove_control(&session_id);
+        finish_active_session();
+        return Err(AgentError::RemoteSession(error.to_string()));
+    }
+
+    let (_, remote_access) = watch::channel(true);
+    let progress = AgentProgress::new();
+    progress.record(
+        "agent-session",
+        "started",
+        "El usuario anfitrión aprobó una sesión directa en la red local.",
+        json!({
+            "transport": "lan",
+            "peerIp": peer_address.ip().to_string(),
+            "peerFingerprint": peer_fingerprint
+        }),
+    );
+    progress.record(
+        "agent-environment",
+        "completed",
+        "Sistema operativo del agente detectado.",
+        agent_environment_payload(),
+    );
+    let result = run_session_with_websocket(
+        AgentConfig::default(),
+        session_id.clone(),
+        remote_access,
+        websocket,
+        progress,
+        Some(sender.clone()),
+        Some(identity),
+        Some(peer_public_key.to_owned()),
+        Some(control_authorized),
+        Some((
+            peer_name,
+            peer_address.ip().to_string(),
+            peer_fingerprint.to_owned(),
+        )),
+    )
+    .await;
+    sessions.remove_control(&session_id);
+    finish_active_session();
+    let _ = sender.send(json!({
+        "type": "event",
+        "event": "lan-session-ended",
+        "timestamp": unix_time_millis().to_string(),
+        "data": { "sessionId": session_id }
+    }));
+    result
+}
+
+async fn receive_lan_json<S>(websocket: &mut WebSocketStream<S>) -> Result<Value>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let message = timeout(Duration::from_secs(10), websocket.next())
+        .await
+        .map_err(|_| {
+            AgentError::RemoteSession("La conexión LAN agotó el tiempo de espera.".to_owned())
+        })?
+        .ok_or_else(|| AgentError::RemoteSession("El visor cerró la conexión LAN.".to_owned()))?
+        .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
+    let Message::Text(payload) = message else {
+        return Err(AgentError::RemoteSession(
+            "El visor envió un mensaje LAN con formato no válido.".to_owned(),
+        ));
+    };
+    if payload.len() > 16 * 1024 {
+        return Err(AgentError::RemoteSession(
+            "El mensaje inicial de señalización LAN supera el tamaño permitido.".to_owned(),
+        ));
+    }
+    serde_json::from_str(payload.as_str())
+        .map_err(|error| AgentError::RemoteSession(format!("JSON LAN no válido: {error}")))
+}
+
+fn unwrap_signed_lan_signal(payload: &str, public_key: &str) -> Result<String> {
+    let envelope: Value = serde_json::from_str(payload)
+        .map_err(|error| AgentError::RemoteSession(format!("Sobre LAN no válido: {error}")))?;
+    let message = envelope
+        .get("payload")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AgentError::RemoteSession("Falta la señal LAN firmada.".to_owned()))?;
+    let signature = envelope
+        .get("signature")
+        .and_then(Value::as_str)
+        .ok_or_else(|| AgentError::RemoteSession("Falta la firma de la señal LAN.".to_owned()))?;
+    if envelope.get("type").and_then(Value::as_str) != Some("signed-signal")
+        || !verify_message_signature(public_key, message.as_bytes(), signature)
+    {
+        return Err(AgentError::RemoteSession(
+            "La firma de la señalización LAN no es válida.".to_owned(),
+        ));
+    }
+    Ok(message.to_owned())
+}
+
+async fn send_lan_json<S>(websocket: &mut WebSocketStream<S>, value: Value) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    websocket
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .map_err(|error| AgentError::RemoteSession(error.to_string()))
+}
+
+async fn send_signed_lan_signal<S>(
+    websocket: &mut WebSocketStream<S>,
+    identity: &LanIdentity,
+    signal: Value,
+) -> std::result::Result<(), tokio_tungstenite::tungstenite::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let payload = signal.to_string();
+    let signature = identity.sign_message(payload.as_bytes());
+    let envelope = json!({
+        "type": "signed-signal",
+        "payload": payload,
+        "signature": signature
+    });
+    websocket
+        .send(Message::Text(envelope.to_string().into()))
+        .await
+}
+
+async fn send_lan_error<S>(websocket: &mut WebSocketStream<S>, session_id: &str, message: &str)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let _ = send_lan_json(
+        websocket,
+        json!({ "type": "error", "sessionId": session_id, "message": message }),
+    )
+    .await;
+}
+
+fn is_session_id(value: &str) -> bool {
+    value.len() == 36
+        && value.bytes().enumerate().all(|(index, byte)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn unix_time_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+
+fn is_lan_peer_address(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(address) => {
+            address.is_private()
+                || address.is_loopback()
+                || (address.octets()[0] == 169 && address.octets()[1] == 254)
+        }
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn safe_lan_peer_name(value: &str) -> String {
+    let cleaned: String = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(80)
+        .collect();
+    if cleaned.is_empty() {
+        "Equipo JRemote".to_owned()
+    } else {
+        cleaned
+    }
+}
+
 async fn run_session(
     client: ApiClient,
     token: Zeroizing<String>,
@@ -501,14 +986,55 @@ async fn run_session(
         role = "agent",
         "Conectado al canal de señalización de la sesión remota."
     );
+    run_session_with_websocket(
+        config,
+        session_id,
+        remote_access,
+        websocket,
+        progress,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+}
+
+async fn run_session_with_websocket<S>(
+    config: AgentConfig,
+    session_id: String,
+    mut remote_access: watch::Receiver<bool>,
+    websocket: WebSocketStream<S>,
+    progress: AgentProgress,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    local_identity: Option<Arc<LanIdentity>>,
+    expected_peer_public_key: Option<String>,
+    control_authorized_override: Option<Arc<AtomicBool>>,
+    requester: Option<(String, String, String)>,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let (mut websocket_sender, mut websocket_receiver) = websocket.split();
     let (outbound_tx, mut outbound_rx) = mpsc::unbounded_channel::<OutboundMessage>();
     let writer_session_id = session_id.clone();
     tokio::spawn(async move {
         while let Some(message) = outbound_rx.recv().await {
             let message_type = message_type(&message.payload);
+            let payload = if let Some(identity) = local_identity.as_ref() {
+                let signature = identity.sign_message(message.payload.as_bytes());
+                json!({
+                    "type": "signed-signal",
+                    "payload": message.payload,
+                    "signature": signature
+                })
+                .to_string()
+            } else {
+                message.payload
+            };
             let result = websocket_sender
-                .send(Message::Text(message.payload.into()))
+                .send(Message::Text(payload.into()))
                 .await
                 .map_err(|error| error.to_string());
             if let Some(completion) = message.completion {
@@ -517,7 +1043,7 @@ async fn run_session(
             if let Err(reason) = result {
                 warn!(
                     session_id = writer_session_id,
-                    message_type, reason, "No se pudo enviar señalización al backend."
+                    message_type, reason, "No se pudo enviar señalización al visor."
                 );
                 break;
             }
@@ -531,7 +1057,8 @@ async fn run_session(
     });
 
     let mut peer: Option<Box<dyn PeerConnection>> = None;
-    let control_authorized = Arc::new(AtomicBool::new(false));
+    let control_authorized =
+        control_authorized_override.unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
     let mut control_expiration_task: Option<tokio::task::JoinHandle<()>> = None;
     let mut pending_candidates = Vec::new();
     let result = async {
@@ -554,8 +1081,12 @@ async fn run_session(
             };
             let message = message.map_err(|error| AgentError::RemoteSession(error.to_string()))?;
             if let Message::Text(payload) = message {
-                let payload = payload.as_str();
-                let signal: Value = serde_json::from_str(payload)
+                let payload = if let Some(public_key) = expected_peer_public_key.as_deref() {
+                    unwrap_signed_lan_signal(payload.as_str(), public_key)?
+                } else {
+                    payload.to_string()
+                };
+                let signal: Value = serde_json::from_str(&payload)
                     .map_err(|error| AgentError::RemoteSession(error.to_string()))?;
                 match signal.get("type").and_then(Value::as_str) {
                     Some("offer") => {
@@ -604,6 +1135,8 @@ async fn run_session(
                             config.audio_bitrate_bps,
                             Arc::clone(&control_authorized),
                             progress.clone(),
+                            local_event_sender.clone(),
+                            requester.clone(),
                         )
                         .await?;
                         progress.record(
@@ -844,6 +1377,8 @@ async fn create_peer(
     audio_bitrate_bps: u32,
     control_authorized: Arc<AtomicBool>,
     progress: AgentProgress,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    requester: Option<(String, String, String)>,
 ) -> Result<Box<dyn PeerConnection>> {
     let (estimator, target_bitrate) =
         ReportingEstimator::new(Gcc::new(4_000_000.0, 300_000.0, 8_000_000.0));
@@ -889,6 +1424,9 @@ async fn create_peer(
         remote_control_enabled: Arc::new(AtomicBool::new(false)),
         audio_bitrate_bps,
         control_authorized,
+        local_event_sender,
+        requester,
+        control_request_reported: Arc::new(AtomicBool::new(false)),
         progress,
     });
     let handler: Arc<dyn PeerConnectionEventHandler> = session_handler.clone();
@@ -1044,6 +1582,41 @@ struct SessionPeerHandler {
     remote_control_enabled: Arc<AtomicBool>,
     audio_bitrate_bps: u32,
     control_authorized: Arc<AtomicBool>,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    requester: Option<(String, String, String)>,
+    control_request_reported: Arc<AtomicBool>,
+}
+
+fn report_local_control_request(
+    sender: Option<&mpsc::UnboundedSender<Value>>,
+    reported: &AtomicBool,
+    session_id: &str,
+    requester: Option<&(String, String, String)>,
+) {
+    let Some(sender) = sender else {
+        return;
+    };
+    if reported.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let (peer_name, peer_ip, peer_fingerprint) = requester
+        .map(|(name, ip, fingerprint)| (name.as_str(), ip.as_str(), fingerprint.as_str()))
+        .unwrap_or(("Equipo remoto", "desconocido", ""));
+    let _ = sender.send(json!({
+        "type": "event",
+        "event": "lan-control-request",
+        "timestamp": unix_time_millis().to_string(),
+        "data": {
+            "sessionId": session_id,
+            "peerName": peer_name,
+            "peerIp": peer_ip,
+            "peerFingerprint": peer_fingerprint
+        }
+    }));
+    info!(
+        session_id,
+        peer_ip, "El visor solicitó control remoto; se requiere aprobación local."
+    );
 }
 
 #[derive(Clone)]
@@ -1291,6 +1864,9 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
         let progress = self.progress.clone();
         let video_session = self.video_session.get().cloned();
         let control_authorized = Arc::clone(&self.control_authorized);
+        let local_event_sender = self.local_event_sender.clone();
+        let requester = self.requester.clone();
+        let control_request_reported = Arc::clone(&self.control_request_reported);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let audio_session = self.audio_session.get().cloned();
         #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -1345,6 +1921,9 @@ impl PeerConnectionEventHandler for SessionPeerHandler {
                 video_session,
                 control_authorized,
                 progress,
+                local_event_sender,
+                requester,
+                control_request_reported,
                 #[cfg(target_os = "linux")]
                 remote_input_hub,
                 #[cfg(target_os = "windows")]
@@ -1637,6 +2216,9 @@ async fn send_screen(
     video_session: Option<VideoSession>,
     control_authorized: Arc<AtomicBool>,
     progress: AgentProgress,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    requester: Option<(String, String, String)>,
+    control_request_reported: Arc<AtomicBool>,
     #[cfg(target_os = "linux")] remote_input_hub: Arc<remote_input::RemoteInputHub>,
     #[cfg(target_os = "linux")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
     #[cfg(target_os = "windows")] remote_control_enabled: Arc<AtomicBool>,
@@ -1743,6 +2325,9 @@ async fn send_screen(
             progress,
             last_progress_sequence,
             remote_input_hub,
+            local_event_sender,
+            requester,
+            control_request_reported,
         )
         .await
     }
@@ -1757,6 +2342,9 @@ async fn send_screen(
             capture,
             progress,
             last_progress_sequence,
+            local_event_sender,
+            requester,
+            control_request_reported,
             #[cfg(target_os = "windows")]
             control_authorized,
             #[cfg(target_os = "windows")]
@@ -1928,6 +2516,9 @@ async fn send_screen_jpeg(
     mut capture: CaptureManager,
     progress: AgentProgress,
     mut last_progress_sequence: u64,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    requester: Option<(String, String, String)>,
+    control_request_reported: Arc<AtomicBool>,
     #[cfg(target_os = "windows")] control_authorized: Arc<AtomicBool>,
     #[cfg(target_os = "windows")] remote_control_enabled: Arc<AtomicBool>,
     #[cfg(target_os = "windows")] audio_stop_tx: &mut Option<oneshot::Sender<()>>,
@@ -2013,6 +2604,12 @@ async fn send_screen_jpeg(
                                             match input {
                                                 remote_input_windows::RemoteInputCommand::Enable { cursor_mode: requested_cursor_mode } => {
                                                     if !control_authorized.load(Ordering::Acquire) {
+                                                        report_local_control_request(
+                                                            local_event_sender.as_ref(),
+                                                            &control_request_reported,
+                                                            &session_id,
+                                                            requester.as_ref(),
+                                                        );
                                                         remote_control_enabled.store(false, Ordering::Release);
                                                         release_remote_input(&mut pressed_keys, &mut pressed_buttons);
                                                         _cursor_visibility_guard = None;
@@ -2526,6 +3123,9 @@ async fn send_screen_linux(
     progress: AgentProgress,
     mut last_progress_sequence: u64,
     remote_input_hub: Arc<remote_input::RemoteInputHub>,
+    local_event_sender: Option<mpsc::UnboundedSender<Value>>,
+    requester: Option<(String, String, String)>,
+    control_request_reported: Arc<AtomicBool>,
 ) -> std::result::Result<(), String> {
     use crate::video::{H264Encoder, VideoProfile, VideoSettings};
 
@@ -2769,6 +3369,12 @@ async fn send_screen_linux(
                                             if command.get("action").and_then(Value::as_str)
                                                 == Some("enable")
                                             {
+                                                report_local_control_request(
+                                                    local_event_sender.as_ref(),
+                                                    &control_request_reported,
+                                                    &session_id,
+                                                    requester.as_ref(),
+                                                );
                                                 let _ = channel
                                                     .send_text(
                                                         &json!({

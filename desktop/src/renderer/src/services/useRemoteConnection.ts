@@ -584,15 +584,33 @@ export function useRemoteConnection(
       }
     }
 
+    const lanConnection = session.lanConnection
     const transport = new WebSocketSignalingTransport(
-      connectionsService.signalingUrl(session.id),
+      lanConnection
+        ? `ws://${lanConnection.ipAddress}:48764`
+        : connectionsService.signalingUrl(session.id),
       session.id,
       (error) => {
         if (!active) return
         setState('failed')
         setSignalingState('failed')
         onError(error.message)
-      }
+      },
+      lanConnection
+        ? {
+            hostFingerprint: lanConnection.fingerprint,
+            hostPublicKey: lanConnection.publicKey,
+            peerName: lanConnection.requesterName,
+            getIdentity: async () => {
+              if (!window.jremote) throw new Error('El agente local no está disponible.')
+              return window.jremote.getLanIdentity()
+            },
+            signMessage: async (message) => {
+              if (!window.jremote) throw new Error('El agente local no está disponible.')
+              return window.jremote.signLanMessage(message)
+            }
+          }
+        : undefined
     )
 
     const onDataChannel = (channel: RTCDataChannel): void => {
@@ -1161,6 +1179,10 @@ export function useRemoteConnection(
     session.device.id,
     session.device.name,
     session.id,
+    session.lanConnection?.fingerprint,
+    session.lanConnection?.ipAddress,
+    session.lanConnection?.publicKey,
+    session.lanConnection?.requesterName,
     session.sourceDeviceId,
     onError,
     retryVersion
