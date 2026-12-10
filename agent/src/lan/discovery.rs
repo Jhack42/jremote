@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddr},
@@ -95,6 +95,14 @@ enum DiscoveryMessage {
 struct LocalIpv4Interface {
     ip: Ipv4Addr,
     netmask: Ipv4Addr,
+}
+
+struct PendingDiscoveryRequest {
+    sent_at: Instant,
+    target_ips: HashSet<Ipv4Addr>,
+    accepts_any_local_peer: bool,
+    destinations: String,
+    responders: HashSet<String>,
 }
 
 pub struct LanIdentity {
@@ -252,11 +260,13 @@ pub async fn run(
         "data": { "status": "ONLINE" }
     }));
 
+    let mut pending_requests = HashMap::<String, PendingDiscoveryRequest>::new();
     let request = create_discovery_request()?;
     let request_bytes = serde_json::to_vec(&request)
         .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
     let mut request_sent = false;
     let mut request_errors = Vec::new();
+    let mut request_interfaces = Vec::new();
     for interface in &joined_interfaces {
         if let Err(error) = SockRef::from(&socket).set_multicast_if_v4(&interface.ip) {
             request_errors.push(format!("{}: {error}", interface.ip));
@@ -266,9 +276,43 @@ pub async fn run(
             .send_to(&request_bytes, (DISCOVERY_GROUP, DISCOVERY_PORT))
             .await
         {
-            Ok(_) => request_sent = true,
+            Ok(_) => {
+                request_sent = true;
+                request_interfaces.push(interface.ip.to_string());
+            }
             Err(error) => request_errors.push(format!("{}: {error}", interface.ip)),
         }
+    }
+    if request_sent {
+        let destinations = format!(
+            "multicast {DISCOVERY_GROUP}:{DISCOVERY_PORT} desde {} interfaz(es) [{}]",
+            request_interfaces.len(),
+            request_interfaces.join(", ")
+        );
+        pending_requests.insert(
+            request.request_id.clone(),
+            PendingDiscoveryRequest {
+                sent_at: Instant::now(),
+                target_ips: HashSet::new(),
+                accepts_any_local_peer: true,
+                destinations: destinations.clone(),
+                responders: HashSet::new(),
+            },
+        );
+        info_event(
+            &sender,
+            format!(
+                "Consulta LAN JSON enviada: {destinations}; esperando respuestas durante {} s.",
+                REQUEST_TIMEOUT.as_secs()
+            ),
+        );
+    } else {
+        info_event(
+            &sender,
+            format!(
+                "No se pudo enviar la consulta LAN JSON multicast a {DISCOVERY_GROUP}:{DISCOVERY_PORT} por ninguna interfaz."
+            ),
+        );
     }
     if !request_errors.is_empty() {
         let detail = request_errors.join("; ");
@@ -278,7 +322,6 @@ pub async fn run(
             format!("No se pudo enviar la consulta de descubrimiento LAN: {detail}"),
         );
     }
-    let pending_request = request_sent.then(|| (request.request_id, Instant::now()));
 
     let system = SystemInfo::collect();
     let name = safe_device_name(system.hostname.as_deref().unwrap_or("JRemote"));
@@ -350,6 +393,23 @@ pub async fn run(
                 let now = Instant::now();
                 response_cooldowns
                     .retain(|_, last_response| now.duration_since(*last_response) < RESPONSE_COOLDOWN);
+                let expired_requests = pending_requests
+                    .iter()
+                    .filter(|(_, pending)| now.duration_since(pending.sent_at) > REQUEST_TIMEOUT)
+                    .map(|(request_id, _)| request_id.clone())
+                    .collect::<Vec<_>>();
+                for request_id in expired_requests {
+                    if let Some(pending) = pending_requests.remove(&request_id) {
+                        info_event(
+                            &sender,
+                            format!(
+                                "Consulta LAN finalizada: {}; respuestas válidas: {}.",
+                                pending.destinations,
+                                pending.responders.len()
+                            ),
+                        );
+                    }
+                }
                 update_expired_peers(&mut peers, &sender);
             }
             changed = registered_device_id.changed() => {
@@ -361,6 +421,55 @@ pub async fn run(
                 match discover_neighbors().await {
                     Ok(found) => {
                         last_neighbor_error = None;
+                        let targets = discovery_targets(&found, &joined_interfaces);
+                        if !targets.is_empty() {
+                            let request = create_discovery_request()?;
+                            let bytes = serde_json::to_vec(&request)
+                                .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
+                            let mut sent_targets = Vec::new();
+                            let mut send_errors = Vec::new();
+                            for target in &targets {
+                                match socket.send_to(&bytes, (*target, DISCOVERY_PORT)).await {
+                                    Ok(_) => sent_targets.push(*target),
+                                    Err(error) => send_errors.push(format!("{target}: {error}")),
+                                }
+                            }
+                            if !sent_targets.is_empty() {
+                                let destinations = format!(
+                                    "unicast UDP {DISCOVERY_PORT} a {}/{} IP conocida(s) por ARP [{}]",
+                                    sent_targets.len(),
+                                    targets.len(),
+                                    sent_targets
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                );
+                                pending_requests.insert(
+                                    request.request_id,
+                                    PendingDiscoveryRequest {
+                                        sent_at: Instant::now(),
+                                        target_ips: sent_targets.iter().copied().collect(),
+                                        accepts_any_local_peer: false,
+                                        destinations: destinations.clone(),
+                                        responders: HashSet::new(),
+                                    },
+                                );
+                                info_event(
+                                    &sender,
+                                    format!("Consulta LAN JSON enviada: {destinations}; esperando respuestas durante {} s.", REQUEST_TIMEOUT.as_secs()),
+                                );
+                            }
+                            if !send_errors.is_empty() {
+                                info_event(
+                                    &sender,
+                                    format!(
+                                        "Falló el envío de consultas LAN unicast a: {}",
+                                        send_errors.join(", ")
+                                    ),
+                                );
+                            }
+                        }
                         publish_neighbor_changes(&mut neighbors, found, &sender);
                     }
                     Err(error) => {
@@ -386,7 +495,7 @@ pub async fn run(
                         continue;
                     }
                 };
-                let beacon = match message {
+                let (beacon, response_request_id) = match message {
                     DiscoveryMessage::Request(request) => {
                         let IpAddr::V4(source_ip) = address.ip() else {
                             continue;
@@ -414,37 +523,46 @@ pub async fn run(
                         };
                         let bytes = serde_json::to_vec(&response)
                             .map_err(|error| AgentError::LanDiscovery(error.to_string()))?;
-                        if let Err(error) = socket.send_to(&bytes, address).await {
-                            warn!(peer = %address, reason = %error, "No se pudo responder a una consulta de descubrimiento LAN.");
-                            info_event(
+                        match socket.send_to(&bytes, address).await {
+                            Ok(_) => info_event(
                                 &sender,
-                                format!("No se pudo responder a la consulta LAN de {address}: {error}"),
-                            );
+                                format!(
+                                    "Respuesta LAN enviada a {} (UDP {}).",
+                                    address.ip(),
+                                    address.port()
+                                ),
+                            ),
+                            Err(error) => {
+                                warn!(peer = %address, reason = %error, "No se pudo responder a una consulta de descubrimiento LAN.");
+                                info_event(
+                                    &sender,
+                                    format!("No se pudo responder a la consulta LAN de {address}: {error}"),
+                                );
+                            }
                         }
                         continue;
                     }
                     DiscoveryMessage::Response(response) => {
-                        let matches_pending_request = pending_request.as_ref().is_some_and(
-                            |(request_id, sent_at)| {
-                                request_id == &response.request_id
-                                    && sent_at.elapsed() <= REQUEST_TIMEOUT
-                            },
-                        );
-                        let is_local_peer = match address.ip() {
-                            IpAddr::V4(source_ip) => {
-                                is_local_subnet(source_ip, &joined_interfaces)
-                            }
-                            IpAddr::V6(_) => false,
+                        let IpAddr::V4(source_ip) = address.ip() else {
+                            continue;
                         };
+                        let matches_pending_request = pending_requests
+                            .get(&response.request_id)
+                            .is_some_and(|pending| {
+                                pending.sent_at.elapsed() <= REQUEST_TIMEOUT
+                                    && (pending.accepts_any_local_peer
+                                        || pending.target_ips.contains(&source_ip))
+                            });
                         if !is_valid_discovery_response(&response)
                             || !matches_pending_request
-                            || !is_local_peer
+                            || address.port() != DISCOVERY_PORT
+                            || !is_local_subnet(source_ip, &joined_interfaces)
                         {
                             continue;
                         }
-                        response.beacon
+                        (response.beacon, Some(response.request_id))
                     }
-                    DiscoveryMessage::Beacon(beacon) => beacon,
+                    DiscoveryMessage::Beacon(beacon) => (beacon, None),
                 };
                 let now_ms = unix_time_ms();
                 if !verify_beacon(&beacon, now_ms) || beacon.payload.device_id == identity.device_id {
@@ -452,6 +570,22 @@ pub async fn run(
                 }
 
                 let peer_id = beacon.payload.device_id.clone();
+                if let Some(request_id) = response_request_id {
+                    if let Some(pending) = pending_requests.get_mut(&request_id) {
+                        if pending.responders.insert(peer_id.clone()) {
+                            info_event(
+                                &sender,
+                                format!(
+                                    "Respuesta LAN verificada desde {} (huella {}); {} respuesta(s) única(s) para {}.",
+                                    address.ip(),
+                                    peer_id,
+                                    pending.responders.len(),
+                                    pending.destinations
+                                ),
+                            );
+                        }
+                    }
+                }
                 if peers.get(&peer_id).is_some_and(|peer| {
                     beacon.payload.timestamp_ms <= peer.payload.timestamp_ms
                 }) {
@@ -540,6 +674,23 @@ fn is_local_subnet(address: Ipv4Addr, interfaces: &[LocalIpv4Interface]) -> bool
         u32::from(address) & u32::from(interface.netmask)
             == u32::from(interface.ip) & u32::from(interface.netmask)
     })
+}
+
+fn discovery_targets(
+    neighbors: &[NeighborHost],
+    interfaces: &[LocalIpv4Interface],
+) -> Vec<Ipv4Addr> {
+    let mut targets = neighbors
+        .iter()
+        .filter_map(|neighbor| neighbor.ip_address.parse::<Ipv4Addr>().ok())
+        .filter(|address| {
+            is_local_subnet(*address, interfaces)
+                && !interfaces.iter().any(|interface| interface.ip == *address)
+        })
+        .collect::<Vec<_>>();
+    targets.sort_unstable();
+    targets.dedup();
+    targets
 }
 
 fn create_beacon(
@@ -938,9 +1089,9 @@ fn set_private_file_permissions(_path: &Path) -> Result<()> {
 mod tests {
     use super::{
         DiscoveryMessage, DiscoveryPayload, DiscoveryRequest, DiscoveryResponse,
-        LocalIpv4Interface, PROTOCOL_VERSION, SignedBeacon, fingerprint, is_local_subnet,
-        is_valid_discovery_request, is_valid_discovery_response, parse_discovery_message,
-        unix_time_ms, verify_beacon,
+        LocalIpv4Interface, NeighborHost, PROTOCOL_VERSION, SignedBeacon, discovery_targets,
+        fingerprint, is_local_subnet, is_valid_discovery_request, is_valid_discovery_response,
+        parse_discovery_message, unix_time_ms, verify_beacon,
     };
     use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
     use ring::{
@@ -1026,6 +1177,36 @@ mod tests {
             Ipv4Addr::new(192, 168, 2, 50),
             &[interface]
         ));
+    }
+
+    #[test]
+    fn queries_only_known_neighbors_on_local_subnets() {
+        let interfaces = [LocalIpv4Interface {
+            ip: Ipv4Addr::new(192, 168, 1, 10),
+            netmask: Ipv4Addr::new(255, 255, 255, 0),
+        }];
+        let neighbors = [
+            NeighborHost {
+                id: "00:11:22:33:44:55".to_owned(),
+                ip_address: "192.168.1.20".to_owned(),
+                mac_address: "00:11:22:33:44:55".to_owned(),
+            },
+            NeighborHost {
+                id: "00:11:22:33:44:66".to_owned(),
+                ip_address: "192.168.1.10".to_owned(),
+                mac_address: "00:11:22:33:44:66".to_owned(),
+            },
+            NeighborHost {
+                id: "00:11:22:33:44:77".to_owned(),
+                ip_address: "192.168.2.20".to_owned(),
+                mac_address: "00:11:22:33:44:77".to_owned(),
+            },
+        ];
+
+        assert_eq!(
+            discovery_targets(&neighbors, &interfaces),
+            vec![Ipv4Addr::new(192, 168, 1, 20)]
+        );
     }
 
     #[test]

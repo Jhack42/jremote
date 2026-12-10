@@ -1126,6 +1126,10 @@ function App(): React.JSX.Element {
 
   const copyLanDetectionDiagnostic = async (): Promise<void> => {
     const registeredLocalDevice = findCurrentDevice(devices, localDevice)
+    const lanTrafficDiagnostics =
+      agentState?.diagnostics.filter(
+        (diagnostic) => diagnostic.includes('Consulta LAN') || diagnostic.includes('Respuesta LAN')
+      ) ?? []
     const report = [
       'JRemote Desktop - Diagnóstico de detección en red local',
       `Generado: ${new Date().toISOString()}`,
@@ -1142,6 +1146,14 @@ function App(): React.JSX.Element {
       `Descubrimiento LAN: ${agentState?.lanDiscoveryStatus ?? 'No informado'}`,
       `Error del agente: ${agentState?.error ?? 'Ninguno informado'}`,
       `Diagnóstico reciente: ${agentState?.diagnostic ?? localDevice?.agentDiagnostic ?? 'Ninguno informado'}`,
+      '',
+      'Solicitudes y respuestas de descubrimiento',
+      'Multicast: UDP 239.255.42.99:48763, enviado por las interfaces LAN activas.',
+      'Unicast: UDP 48763, enviado solo a IP vecinas conocidas por ARP y dentro de una subred local.',
+      ...(lanTrafficDiagnostics.length
+        ? lanTrafficDiagnostics.map((diagnostic) => `- ${diagnostic}`)
+        : ['- Aún no hay eventos de envío o respuesta registrados.']),
+      '',
       `Pares JRemote recibidos: ${lanDevices.length}`,
       ...(lanDevices.length
         ? lanDevices.map(
@@ -1155,7 +1167,7 @@ function App(): React.JSX.Element {
         : ['- No se recibieron equipos desde la caché ARP del sistema.']),
       '',
       'Nota: este equipo no se anuncia a sí mismo como un par LAN para evitar duplicar su tarjeta. El icono LAN de este equipo se basa en que tenga una IPv4 local y el descubrimiento esté activo.',
-      'El descubrimiento de otros equipos usa anuncios multicast JRemote y la caché ARP existente; no sondea toda la subred.',
+      'El agente consulta por multicast y también envía consultas unicast a las IP ya presentes en ARP. No sondea todas las IP de la subred.',
       '',
       'Diagnósticos recientes del agente:',
       ...(agentState?.diagnostics.length
