@@ -29,3 +29,5 @@
 2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - jremote-backend 1.0.0-SNAPSHOT on JVM (powered by Quarkus 4.0.1) started in 4.947s. Listening on: http://0.0.0.0:9035
 2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - Profile dev activated. Live Coding activated.
 2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - Installed features: [agroal, cdi, compose, flyway, hibernate-accessor, hibernate-orm, hibernate-orm-panache, jdbc-postgresql, mailer, narayana-jta, qute, rest, rest-jackson, scheduler, smallrye-context-propagation, vertx, websockets-next]
+2026-12-10 20:15:50 [Shutdown thread] INFO  io.quarkus.vertx.netty-cleanup - Cleaning up Netty InternalThreadLocalMap
+2026-12-10 20:15:50 [Shutdown thread] INFO  io.quarkus - jremote-backend stopped in 0.079s

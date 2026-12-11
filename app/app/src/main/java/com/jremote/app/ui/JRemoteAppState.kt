@@ -41,10 +41,12 @@ class JRemoteAppState(context: Context) {
         }
     }
 
-    suspend fun signIn(email: String, password: String) {
+    suspend fun signIn(domain: String, email: String, password: String) {
         isBusy = true
         errorMessage = null
         try {
+            saveBackendUrl(domain)
+            if (errorMessage != null) return
             account = repository.signIn(email, password)
             devices = repository.listDevices()
         } catch (error: Exception) {

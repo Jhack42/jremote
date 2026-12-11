@@ -157,11 +157,10 @@ fun JRemoteApp() {
                     account = state.account,
                     devices = state.devices,
                     loading = state.isInitializing || state.isBusy,
-                    backendUrlConfigured = state.backendUrl.isNotBlank(),
+                    backendUrl = state.backendUrl,
                     errorMessage = state.errorMessage,
-                    onOpenSettings = { selectedDestination = 2 },
-                    onSignIn = { email, password ->
-                        scope.launch { state.signIn(email, password) }
+                    onSignIn = { domain, email, password ->
+                        scope.launch { state.signIn(domain, email, password) }
                     },
                     onRefresh = { scope.launch { state.refreshDevices() } },
                     onClearError = state::clearError
@@ -537,13 +536,13 @@ private fun DevicesScreen(
     account: JRemoteUser?,
     devices: List<JRemoteDevice>,
     loading: Boolean,
-    backendUrlConfigured: Boolean,
+    backendUrl: String,
     errorMessage: String?,
-    onOpenSettings: () -> Unit,
-    onSignIn: (String, String) -> Unit,
+    onSignIn: (String, String, String) -> Unit,
     onRefresh: () -> Unit,
     onClearError: () -> Unit
 ) {
+    var domain by rememberSaveable(backendUrl) { mutableStateOf(backendUrl) }
     var email by rememberSaveable { mutableStateOf("") }
     var password by rememberSaveable { mutableStateOf("") }
 
@@ -587,25 +586,17 @@ private fun DevicesScreen(
                 )
             }
         }
-        if (!backendUrlConfigured) {
-            item {
-                InfoCard(
-                    title = "Conecta con tu backend",
-                    detail = "Configura primero la URL del servidor JRemote.",
-                    icon = Icons.Outlined.Computer,
-                    actionLabel = "Abrir ajustes",
-                    onAction = onOpenSettings
-                )
-            }
-        } else if (account == null) {
+        if (account == null) {
             item {
                 SignInCard(
+                    domain = domain,
                     email = email,
                     password = password,
                     loading = loading,
+                    onDomainChange = { domain = it },
                     onEmailChange = { email = it },
                     onPasswordChange = { password = it },
-                    onSignIn = { onSignIn(email.trim(), password) }
+                    onSignIn = { onSignIn(domain.trim(), email.trim(), password) }
                 )
             }
         } else {
@@ -638,9 +629,11 @@ private fun DevicesScreen(
 
 @Composable
 private fun SignInCard(
+    domain: String,
     email: String,
     password: String,
     loading: Boolean,
+    onDomainChange: (String) -> Unit,
     onEmailChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
     onSignIn: () -> Unit
@@ -654,6 +647,39 @@ private fun SignInCard(
             modifier = Modifier.padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    modifier = Modifier.size(42.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = RemoteBlue
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Outlined.Computer,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "JREMOTE",
+                        color = RemoteText,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 1.1.sp
+                    )
+                    Text(
+                        text = "ACCESO A TU CUENTA",
+                        color = RemoteMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.1.sp
+                    )
+                }
+            }
             Text(
                 text = "Inicia sesión",
                 color = RemoteText,
@@ -664,6 +690,23 @@ private fun SignInCard(
                 text = "Usa tu cuenta JRemote para consultar los equipos vinculados.",
                 color = RemoteMuted,
                 style = MaterialTheme.typography.bodyMedium
+            )
+            OutlinedTextField(
+                value = domain,
+                onValueChange = onDomainChange,
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Dominio del servidor") },
+                placeholder = { Text("https://servidor.com") },
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                    keyboardType = KeyboardType.Uri
+                ),
+                singleLine = true,
+                enabled = !loading
+            )
+            Text(
+                text = "Este dominio se guardará y se usará para todas las conexiones.",
+                color = RemoteMuted,
+                style = MaterialTheme.typography.labelSmall
             )
             OutlinedTextField(
                 value = email,
@@ -688,7 +731,7 @@ private fun SignInCard(
             Button(
                 onClick = onSignIn,
                 modifier = Modifier.fillMaxWidth(),
-                enabled = !loading && email.isNotBlank() && password.isNotEmpty()
+                enabled = !loading && domain.isNotBlank() && email.isNotBlank() && password.isNotEmpty()
             ) {
                 if (loading) {
                     CircularProgressIndicator(
@@ -897,7 +940,7 @@ private fun SettingsScreen(
                         value = backendDraft,
                         onValueChange = { backendDraft = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("URL del backend") },
+                        label = { Text("Dominio del servidor") },
                         placeholder = { Text("http://192.168.1.20:8080") },
                         singleLine = true,
                         enabled = !busy
