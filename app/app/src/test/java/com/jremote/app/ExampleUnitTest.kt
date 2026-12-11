@@ -1,4 +1,4 @@
-package com.example.jremote
+package com.jremote.app
 
 import org.junit.Test
 
