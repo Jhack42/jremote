@@ -174,7 +174,7 @@ fun JRemoteApp() {
                     busy = state.isBusy,
                     errorMessage = state.errorMessage,
                     onSaveBackendUrl = state::saveBackendUrl,
-                    onThemeChange = state::setThemeMode,
+                    onThemeChange = state::updateThemeMode,
                     onSignOut = { scope.launch { state.signOut() } },
                     onClearError = state::clearError
                 )

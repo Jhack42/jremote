@@ -81,7 +81,7 @@ class JRemoteAppState(context: Context) {
         }
     }
 
-    fun setThemeMode(value: JRemoteThemeMode) {
+    fun updateThemeMode(value: JRemoteThemeMode) {
         try {
             repository.saveThemeMode(value.name)
             themeMode = value
