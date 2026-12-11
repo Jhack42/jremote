@@ -898,7 +898,7 @@ private fun SettingsScreen(
                         onValueChange = { backendDraft = it },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("URL del backend") },
-                        placeholder = { Text("https://jremote.example.com") },
+                        placeholder = { Text("http://192.168.1.20:8080") },
                         singleLine = true,
                         enabled = !busy
                     )

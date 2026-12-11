@@ -7,12 +7,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
-import java.net.URISyntaxException
 import java.util.concurrent.TimeUnit
 
 class BackendRepository(context: Context) {
@@ -337,24 +337,21 @@ class BackendRepository(context: Context) {
         }
 
     private fun normalizeBackendUrl(value: String): String {
-        val uri = try {
-            URI(value.trim())
-        } catch (error: URISyntaxException) {
-            throw BackendException("La URL del backend no es válida.", cause = error)
-        }
-        val scheme = uri.scheme?.lowercase()
+        val url = value.trim().toHttpUrlOrNull()
         if (
-            scheme == null ||
-            scheme !in setOf("https", "http") ||
-            uri.host.isNullOrBlank() ||
-            uri.rawUserInfo != null ||
-            uri.rawQuery != null ||
-            uri.rawFragment != null ||
-            uri.path !in listOf("", "/")
+            url == null ||
+            url.scheme !in setOf("https", "http") ||
+            url.username.isNotEmpty() ||
+            url.password.isNotEmpty() ||
+            url.encodedPath != "/" ||
+            url.encodedQuery != null ||
+            url.encodedFragment != null
         ) {
-            throw BackendException("Usa una URL base HTTP(S), sin rutas, parámetros ni credenciales.")
+            throw BackendException(
+                "Usa una URL base como http://192.168.1.20:8080 o https://servidor.com, sin rutas, parámetros ni credenciales."
+            )
         }
-        return "$scheme://${uri.rawAuthority.lowercase()}".trimEnd('/')
+        return url.newBuilder().encodedPath("/").build().toString().trimEnd('/')
     }
 
     private fun originOf(value: String): String {
