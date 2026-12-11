@@ -12,6 +12,7 @@ import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URI
+import java.net.URISyntaxException
 import java.util.concurrent.TimeUnit
 
 class BackendRepository(context: Context) {
@@ -25,6 +26,15 @@ class BackendRepository(context: Context) {
         .build()
 
     fun savedBackendUrl(): String = preferences.getString(KEY_BACKEND_URL, "").orEmpty()
+
+    fun savedThemeMode(): String = preferences.getString(KEY_THEME_MODE, DEFAULT_THEME_MODE).orEmpty()
+
+    fun saveThemeMode(value: String) {
+        if (value !in THEME_MODES) throw BackendException("El tema seleccionado no es válido.")
+        if (!preferences.edit().putString(KEY_THEME_MODE, value).commit()) {
+            throw BackendException("No se pudo guardar el tema seleccionado.")
+        }
+    }
 
     fun savedUser(): JRemoteUser? = sessionStore.loadUser()
 
@@ -329,11 +339,13 @@ class BackendRepository(context: Context) {
     private fun normalizeBackendUrl(value: String): String {
         val uri = try {
             URI(value.trim())
-        } catch (error: Exception) {
+        } catch (error: URISyntaxException) {
             throw BackendException("La URL del backend no es válida.", cause = error)
         }
+        val scheme = uri.scheme?.lowercase()
         if (
-            uri.scheme !in setOf("https", "http") ||
+            scheme == null ||
+            scheme !in setOf("https", "http") ||
             uri.host.isNullOrBlank() ||
             uri.rawUserInfo != null ||
             uri.rawQuery != null ||
@@ -342,14 +354,7 @@ class BackendRepository(context: Context) {
         ) {
             throw BackendException("Usa una URL base HTTP(S), sin rutas, parámetros ni credenciales.")
         }
-        val host = uri.host.lowercase()
-        val isLoopback = host == "localhost" ||
-            host == "127.0.0.1" ||
-            host == "10.0.2.2"
-        if (uri.scheme == "http" && !isLoopback) {
-            throw BackendException("Usa HTTPS para conectar con un backend fuera del dispositivo.")
-        }
-        return "${uri.scheme}://${uri.rawAuthority}".trimEnd('/')
+        return "$scheme://${uri.rawAuthority.lowercase()}".trimEnd('/')
     }
 
     private fun originOf(value: String): String {
@@ -369,8 +374,11 @@ class BackendRepository(context: Context) {
     private companion object {
         const val PREFERENCES_NAME = "jremote_app_settings"
         const val KEY_BACKEND_URL = "backend_url"
+        const val KEY_THEME_MODE = "theme_mode"
+        const val DEFAULT_THEME_MODE = "DARK"
         const val REQUEST_TIMEOUT_SECONDS = 15L
         const val HTTP_NO_CONTENT = 204
+        val THEME_MODES = setOf("SYSTEM", "LIGHT", "DARK")
         val METHODS_WITH_EMPTY_BODY = setOf("POST", "PUT", "PATCH")
         val UUID_PATTERN = Regex("^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()

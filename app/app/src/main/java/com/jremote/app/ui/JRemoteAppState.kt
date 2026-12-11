@@ -7,10 +7,13 @@ import androidx.compose.runtime.setValue
 import com.jremote.app.data.BackendRepository
 import com.jremote.app.data.JRemoteDevice
 import com.jremote.app.data.JRemoteUser
+import com.jremote.app.ui.theme.JRemoteThemeMode
 
 class JRemoteAppState(context: Context) {
     private val repository = BackendRepository(context.applicationContext)
 
+    var themeMode by mutableStateOf(readThemeMode())
+        private set
     var backendUrl by mutableStateOf(repository.savedBackendUrl())
         private set
     var account by mutableStateOf<JRemoteUser?>(null)
@@ -78,6 +81,15 @@ class JRemoteAppState(context: Context) {
         }
     }
 
+    fun setThemeMode(value: JRemoteThemeMode) {
+        try {
+            repository.saveThemeMode(value.name)
+            themeMode = value
+        } catch (error: Exception) {
+            errorMessage = error.message ?: "No se pudo guardar el tema."
+        }
+    }
+
     suspend fun signOut() {
         isBusy = true
         errorMessage = null
@@ -95,4 +107,8 @@ class JRemoteAppState(context: Context) {
     fun clearError() {
         errorMessage = null
     }
+
+    private fun readThemeMode(): JRemoteThemeMode =
+        JRemoteThemeMode.entries.firstOrNull { it.name == repository.savedThemeMode() }
+            ?: JRemoteThemeMode.DARK
 }

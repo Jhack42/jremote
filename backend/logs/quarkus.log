@@ -1,5 +1,5 @@
-2026-12-09 22:22:54 [Quarkus Main Thread] INFO  org.hibernate.orm.info - HHH000001: Hibernate ORM core version 8.0.0.CR2
-2026-12-09 22:22:55 [Quarkus Main Thread] INFO  org.hibernate.orm.info - HHH10001005: Database info:
+2026-12-10 19:38:00 [Quarkus Main Thread] INFO  org.hibernate.orm.info - HHH000001: Hibernate ORM core version 8.0.0.CR2
+2026-12-10 19:38:00 [Quarkus Main Thread] INFO  org.hibernate.orm.info - HHH10001005: Database info:
 	Database JDBC URL [undefined/unknown]
 	Database driver: undefined/unknown
 	Database dialect: PostgreSQLDialect
@@ -11,9 +11,9 @@
 	Pool: undefined/unknown
 	Minimum pool size: undefined/unknown
 	Maximum pool size: undefined/unknown
-2026-12-09 22:22:55 [JPA Startup Thread] WARN  io.quarkus.hibernate.orm.runtime.FastBootHibernatePersistenceProvider - Persistence-unit [<default>] sets unsupported properties. These properties may not work correctly, and even if they do, that may change when upgrading to a newer version of Quarkus (even just a micro/patch version). Consider using a supported configuration property before falling back to unsupported ones. If there is no supported equivalent, make sure to file a feature request so that a supported configuration property can be added to Quarkus, and more importantly so that the configuration property is tested regularly. Unsupported properties being set: [hibernate.order_updates, hibernate.order_inserts]
-2026-12-09 22:22:55 [JPA Startup Thread] WARN  io.quarkus.hibernate.orm.runtime.FastBootHibernatePersistenceProvider - Persistence-unit [<default>] sets unsupported properties that override Quarkus' own settings. These properties may break assumptions in Quarkus code and cause malfunctions. If this override is absolutely necessary, make sure to file a feature request or bug report so that a solution can be implemented in Quarkus. Unsupported properties that override Quarkus' own settings: [hibernate.order_updates]
-2026-12-09 22:22:56 [JPA Startup Thread] INFO  org.hibernate.orm.info - HHH10001005: Database info:
+2026-12-10 19:38:01 [JPA Startup Thread] WARN  io.quarkus.hibernate.orm.runtime.FastBootHibernatePersistenceProvider - Persistence-unit [<default>] sets unsupported properties. These properties may not work correctly, and even if they do, that may change when upgrading to a newer version of Quarkus (even just a micro/patch version). Consider using a supported configuration property before falling back to unsupported ones. If there is no supported equivalent, make sure to file a feature request so that a supported configuration property can be added to Quarkus, and more importantly so that the configuration property is tested regularly. Unsupported properties being set: [hibernate.order_updates, hibernate.order_inserts]
+2026-12-10 19:38:01 [JPA Startup Thread] WARN  io.quarkus.hibernate.orm.runtime.FastBootHibernatePersistenceProvider - Persistence-unit [<default>] sets unsupported properties that override Quarkus' own settings. These properties may break assumptions in Quarkus code and cause malfunctions. If this override is absolutely necessary, make sure to file a feature request or bug report so that a solution can be implemented in Quarkus. Unsupported properties that override Quarkus' own settings: [hibernate.order_updates]
+2026-12-10 19:38:01 [JPA Startup Thread] INFO  org.hibernate.orm.info - HHH10001005: Database info:
 	Database JDBC URL [undefined/unknown]
 	Database driver: undefined/unknown
 	Database dialect: PostgreSQLDialect
@@ -25,30 +25,7 @@
 	Pool: undefined/unknown
 	Minimum pool size: undefined/unknown
 	Maximum pool size: undefined/unknown
-2026-12-09 22:22:56 [JPA Startup Thread] INFO  org.hibernate.orm.jdbc.batch - HHH100501: Automatic JDBC statement batching enabled (maximum batch size 20)
-2026-12-09 22:22:56 [Quarkus Main Thread] INFO  io.quarkus - jremote-backend 1.0.0-SNAPSHOT on JVM (powered by Quarkus 4.0.1) started in 5.824s. Listening on: http://0.0.0.0:9035
-2026-12-09 22:22:56 [Quarkus Main Thread] INFO  io.quarkus - Profile dev activated. Live Coding activated.
-2026-12-09 22:22:56 [Quarkus Main Thread] INFO  io.quarkus - Installed features: [agroal, cdi, compose, flyway, hibernate-accessor, hibernate-orm, hibernate-orm-panache, jdbc-postgresql, mailer, narayana-jta, qute, rest, rest-jackson, scheduler, smallrye-context-propagation, vertx, websockets-next]
-2026-12-09 22:27:34 [vert.x-eventloop-thread-0] ERROR io.quarkus.vertx.http.runtime.QuarkusErrorHandler - HTTP Request to /api/desktop/auth/check failed, error id: e83e6e61-3143-4b46-93d9-05a2123fabf8-1 [Error Occurred After Shutdown]: java.lang.IllegalStateException: cacheDir has been removed. FileResolver is closing?
-	at io.vertx.core.file.impl.FileCache.getCacheDir(FileCache.java:252)
-	at io.vertx.core.file.impl.FileCache.relativize(FileCache.java:188)
-	at io.vertx.core.file.impl.FileResolverImpl.resolveFile2(FileResolverImpl.java:130)
-	at io.vertx.core.file.impl.FileResolverImpl.resolve(FileResolverImpl.java:104)
-	at io.vertx.core.file.impl.FileSystemImpl.resolveFile(FileSystemImpl.java:954)
-	at io.vertx.core.file.impl.FileSystemImpl$20.perform(FileSystemImpl.java:932)
-	at io.vertx.core.file.impl.FileSystemImpl$20.perform(FileSystemImpl.java:930)
-	at io.vertx.core.file.impl.FileSystemImpl$BlockingAction.call(FileSystemImpl.java:974)
-	at io.vertx.core.impl.ExecuteBlocking$1.execute(ExecuteBlocking.java:36)
-	at io.vertx.core.impl.WorkerTask.run(WorkerTask.java:57)
-	at org.jboss.threads.ContextHandler$1.runWith(ContextHandler.java:18)
-	at org.jboss.threads.EnhancedQueueExecutor$Task.doRunWith(EnhancedQueueExecutor.java:2658)
-	at org.jboss.threads.EnhancedQueueExecutor$Task.run(EnhancedQueueExecutor.java:2637)
-	at org.jboss.threads.EnhancedQueueExecutor.runThreadBody(EnhancedQueueExecutor.java:1629)
-	at org.jboss.threads.EnhancedQueueExecutor$ThreadBody.run(EnhancedQueueExecutor.java:1596)
-	at org.jboss.threads.DelegatingRunnable.run(DelegatingRunnable.java:11)
-	at org.jboss.threads.ThreadLocalResettingRunnable.run(ThreadLocalResettingRunnable.java:11)
-	at io.netty.util.concurrent.FastThreadLocalRunnable.run(FastThreadLocalRunnable.java:30)
-	at java.base/java.lang.Thread.run(Thread.java:1474)
-
-2026-12-09 22:27:34 [Shutdown thread] INFO  io.quarkus.vertx.netty-cleanup - Cleaning up Netty InternalThreadLocalMap
-2026-12-09 22:27:34 [Shutdown thread] INFO  io.quarkus - jremote-backend stopped in 0.159s
+2026-12-10 19:38:01 [JPA Startup Thread] INFO  org.hibernate.orm.jdbc.batch - HHH100501: Automatic JDBC statement batching enabled (maximum batch size 20)
+2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - jremote-backend 1.0.0-SNAPSHOT on JVM (powered by Quarkus 4.0.1) started in 4.947s. Listening on: http://0.0.0.0:9035
+2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - Profile dev activated. Live Coding activated.
+2026-12-10 19:38:02 [Quarkus Main Thread] INFO  io.quarkus - Installed features: [agroal, cdi, compose, flyway, hibernate-accessor, hibernate-orm, hibernate-orm-panache, jdbc-postgresql, mailer, narayana-jta, qute, rest, rest-jackson, scheduler, smallrye-context-propagation, vertx, websockets-next]

@@ -33,6 +33,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,6 +41,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +80,10 @@ import com.jremote.app.ui.theme.RemoteGreenContainer
 import com.jremote.app.ui.theme.RemoteMuted
 import com.jremote.app.ui.theme.RemoteNavy
 import com.jremote.app.ui.theme.RemoteText
+import com.jremote.app.ui.theme.JRemoteTheme
+import com.jremote.app.ui.theme.JRemoteThemeMode
+import java.net.URI
+import java.net.URISyntaxException
 
 private data class AppDestination(
     val label: String,
@@ -94,68 +102,83 @@ fun JRemoteApp() {
     val context = LocalContext.current
     val state = remember(context) { JRemoteAppState(context) }
     val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(state) { state.initialize() }
+    LaunchedEffect(state.backendUrl) {
+        if (usesInsecureRemoteHttp(state.backendUrl)) {
+            snackbarHostState.showSnackbar(
+                message = "HTTP remoto no cifra las comunicaciones. Úsalo solo en una red confiable; se recomienda HTTPS.",
+                withDismissAction = true,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
 
-    Scaffold(
-        contentWindowInsets = WindowInsets.safeDrawing,
-        containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp
-            ) {
-                destinations.forEachIndexed { index, destination ->
-                    NavigationBarItem(
-                        selected = selectedDestination == index,
-                        onClick = { selectedDestination = index },
-                        icon = {
-                            Icon(
-                                imageVector = destination.icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(22.dp)
+    JRemoteTheme(themeMode = state.themeMode) {
+        Scaffold(
+            contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 8.dp
+                ) {
+                    destinations.forEachIndexed { index, destination ->
+                        NavigationBarItem(
+                            selected = selectedDestination == index,
+                            onClick = { selectedDestination = index },
+                            icon = {
+                                Icon(
+                                    imageVector = destination.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            },
+                            label = { Text(destination.label) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RemoteBlue,
+                                selectedTextColor = RemoteBlue,
+                                indicatorColor = RemoteBlueContainer
                             )
-                        },
-                        label = { Text(destination.label) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = RemoteBlue,
-                            selectedTextColor = RemoteBlue,
-                            indicatorColor = RemoteBlueContainer
                         )
-                    )
+                    }
                 }
             }
-        }
-    ) { innerPadding ->
-        when (selectedDestination) {
-            0 -> HomeScreen(
-                modifier = Modifier.padding(innerPadding),
-                onOpenDevices = { selectedDestination = 1 },
-                onOpenSettings = { selectedDestination = 2 }
-            )
-            1 -> DevicesScreen(
-                modifier = Modifier.padding(innerPadding),
-                account = state.account,
-                devices = state.devices,
-                loading = state.isInitializing || state.isBusy,
-                backendUrlConfigured = state.backendUrl.isNotBlank(),
-                errorMessage = state.errorMessage,
-                onOpenSettings = { selectedDestination = 2 },
-                onSignIn = { email, password ->
-                    scope.launch { state.signIn(email, password) }
-                },
-                onRefresh = { scope.launch { state.refreshDevices() } },
-                onClearError = state::clearError
-            )
-            else -> SettingsScreen(
-                modifier = Modifier.padding(innerPadding),
-                backendUrl = state.backendUrl,
-                account = state.account,
-                busy = state.isBusy,
-                errorMessage = state.errorMessage,
-                onSaveBackendUrl = state::saveBackendUrl,
-                onSignOut = { scope.launch { state.signOut() } },
-                onClearError = state::clearError
-            )
+        ) { innerPadding ->
+            when (selectedDestination) {
+                0 -> HomeScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    onOpenDevices = { selectedDestination = 1 },
+                    onOpenSettings = { selectedDestination = 2 }
+                )
+                1 -> DevicesScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    account = state.account,
+                    devices = state.devices,
+                    loading = state.isInitializing || state.isBusy,
+                    backendUrlConfigured = state.backendUrl.isNotBlank(),
+                    errorMessage = state.errorMessage,
+                    onOpenSettings = { selectedDestination = 2 },
+                    onSignIn = { email, password ->
+                        scope.launch { state.signIn(email, password) }
+                    },
+                    onRefresh = { scope.launch { state.refreshDevices() } },
+                    onClearError = state::clearError
+                )
+                else -> SettingsScreen(
+                    modifier = Modifier.padding(innerPadding),
+                    backendUrl = state.backendUrl,
+                    account = state.account,
+                    themeMode = state.themeMode,
+                    busy = state.isBusy,
+                    errorMessage = state.errorMessage,
+                    onSaveBackendUrl = state::saveBackendUrl,
+                    onThemeChange = state::setThemeMode,
+                    onSignOut = { scope.launch { state.signOut() } },
+                    onClearError = state::clearError
+                )
+            }
         }
     }
 }
@@ -755,7 +778,11 @@ private fun EmptyDevicesCard() {
 private fun DeviceRow(device: JRemoteDevice) {
     val (statusText, statusBackground, statusColor) = when (device.status) {
         DeviceStatus.ONLINE -> Triple("En línea", RemoteGreenContainer, RemoteGreen)
-        DeviceStatus.OFFLINE -> Triple("Desconectado", Color(0xFFF0F1F4), RemoteMuted)
+        DeviceStatus.OFFLINE -> Triple(
+            "Desconectado",
+            MaterialTheme.colorScheme.surfaceVariant,
+            RemoteMuted
+        )
         DeviceStatus.BUSY -> Triple("En sesión", RemoteBlueContainer, RemoteBlue)
     }
     Card(
@@ -808,9 +835,11 @@ private fun SettingsScreen(
     modifier: Modifier = Modifier,
     backendUrl: String,
     account: JRemoteUser?,
+    themeMode: JRemoteThemeMode,
     busy: Boolean,
     errorMessage: String?,
     onSaveBackendUrl: (String) -> Unit,
+    onThemeChange: (JRemoteThemeMode) -> Unit,
     onSignOut: () -> Unit,
     onClearError: () -> Unit
 ) {
@@ -874,16 +903,67 @@ private fun SettingsScreen(
                         enabled = !busy
                     )
                     Text(
-                        text = "HTTPS es obligatorio fuera del dispositivo. HTTP solo se permite para localhost.",
+                        text = "Se admiten URL HTTP y HTTPS. HTTPS protege las credenciales y el tráfico.",
                         color = RemoteMuted,
                         style = MaterialTheme.typography.labelSmall
                     )
+                    if (usesInsecureRemoteHttp(backendDraft)) {
+                        Card(
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF1D6))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Text(
+                                    text = "HTTP remoto no cifra las comunicaciones",
+                                    color = Color(0xFF805317),
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = "Úsalo solo en una red confiable; se recomienda HTTPS.",
+                                    color = Color(0xFF805317),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
                     Button(
                         onClick = { onSaveBackendUrl(backendDraft) },
                         modifier = Modifier.fillMaxWidth(),
                         enabled = !busy && backendDraft.isNotBlank()
                     ) {
                         Text("Guardar conexión")
+                    }
+                }
+            }
+        }
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Apariencia",
+                        color = RemoteText,
+                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        JRemoteThemeMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = themeMode == mode,
+                                onClick = { onThemeChange(mode) },
+                                label = { Text(mode.label) }
+                            )
+                        }
                     }
                 }
             }
@@ -935,6 +1015,20 @@ private fun SettingsScreen(
             )
         }
     }
+}
+
+private fun usesInsecureRemoteHttp(value: String): Boolean {
+    val uri = try {
+        URI(value.trim())
+    } catch (_: URISyntaxException) {
+        return false
+    }
+    if (!uri.scheme.equals("http", ignoreCase = true)) return false
+    val host = uri.host?.lowercase() ?: return false
+    return host != "localhost" &&
+        host != "::1" &&
+        host != "[::1]" &&
+        !Regex("^127(?:\\.\\d{1,3}){3}$").matches(host)
 }
 
 @Composable
